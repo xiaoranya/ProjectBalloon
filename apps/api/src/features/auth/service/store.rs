@@ -213,16 +213,6 @@ async fn lookup_workstation_session(
     redis.query(cmd("GET").arg(workstation_index_key(binding_id))).await
 }
 
-/// Best-effort: removes a workstation index key whose session was already
-/// replaced elsewhere.
-#[allow(dead_code)]
-pub(super) async fn clear_workstation_index(
-    redis: &RedisHandle,
-    binding_id: i64,
-) -> Result<(), AppError> {
-    redis.query::<()>(cmd("DEL").arg(workstation_index_key(binding_id))).await
-}
-
 /// Clamps a grant expiry to the configured session TTL and converts it to a
 /// positive TTL in seconds.
 pub(super) fn workstation_ttl_seconds(expires_at: OffsetDateTime, session_ttl_seconds: u64) -> u64 {

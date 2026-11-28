@@ -376,7 +376,7 @@ fn icpc_frozen_score_uses_the_assigned_problem_maximum() {
 }
 
 #[test]
-fn same_second_ties_use_team_id_for_rank_and_first_blood() {
+fn same_second_ties_use_team_name_for_rank_and_team_id_for_first_blood() {
     let solved_at =
         OffsetDateTime::from_unix_timestamp(1_750_000_000).expect("fixed scoreboard timestamp");
     let board = assemble(
@@ -394,9 +394,11 @@ fn same_second_ties_use_team_id_for_rank_and_first_blood() {
             first_blood_at: None,
         }],
         vec![
+            // Rank ties break by name (P3-022): "Alpha" outranks "Beta" even
+            // with the lower id sorting later.
             RosterRow {
                 team_id: 20,
-                team_name: "Higher ID".to_owned(),
+                team_name: "Alpha".to_owned(),
                 school: None,
                 participation_type: "OFFICIAL".to_owned(),
                 group_name: None,
@@ -404,7 +406,7 @@ fn same_second_ties_use_team_id_for_rank_and_first_blood() {
             },
             RosterRow {
                 team_id: 10,
-                team_name: "Lower ID".to_owned(),
+                team_name: "Beta".to_owned(),
                 school: None,
                 participation_type: "OFFICIAL".to_owned(),
                 group_name: None,
@@ -432,10 +434,14 @@ fn same_second_ties_use_team_id_for_rank_and_first_blood() {
             },
         ],
     );
-    assert_eq!(board.rows[0].team_id, 10);
+    assert_eq!(board.rows[0].team_id, 20, "rank ties break by team name (P3-022)");
     assert_eq!(board.rows[0].rank, 1);
-    assert!(board.rows[0].problems[0].first_blood);
+    assert!(!board.rows[0].problems[0].first_blood);
+    // The first-blood fact is independent of the rank order: for a same-second
+    // solve it still falls back to the lowest team id, so team 10 — ranked
+    // second by name — owns it.
     assert_eq!(board.problems[0].first_blood_team_id, Some(10));
+    assert!(board.rows[1].problems[0].first_blood);
 }
 
 async fn insert_scored_submission(
@@ -1028,6 +1034,27 @@ fn icpc_rows_rank_by_solves_then_penalty_then_last_solve_then_team_id() {
         compare_rows("ICPC", &tiebreak_row(2, 2, 100, None, 0), &tiebreak_row(1, 2, 100, None, 0)),
         Ordering::Greater
     );
+}
+
+#[test]
+fn full_ties_break_by_team_name_case_insensitively_then_sensitively() {
+    // Identical totals: the name decides, not the team id (P3-022).
+    let mut beta = tiebreak_row(2, 2, 100, None, 0);
+    beta.team_name = "beta".to_owned();
+    let mut alpha = tiebreak_row(1, 2, 100, None, 0);
+    alpha.team_name = "Alpha".to_owned();
+    assert_eq!(compare_rows("ICPC", &beta, &alpha), Ordering::Greater);
+    assert_eq!(compare_rows("ICPC", &alpha, &beta), Ordering::Less);
+
+    // Case-insensitively equal names fall back to a case-sensitive compare.
+    let mut titled = tiebreak_row(1, 1, 0, None, 0);
+    titled.team_name = "Team".to_owned();
+    let mut lower = tiebreak_row(2, 1, 0, None, 0);
+    lower.team_name = "team".to_owned();
+    assert_eq!(compare_rows("ICPC", &titled, &lower), Ordering::Less);
+
+    // The same rule governs the non-ICPC branch.
+    assert_eq!(compare_rows("OI", &beta, &alpha), Ordering::Greater);
 }
 
 #[test]

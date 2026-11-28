@@ -129,7 +129,11 @@ impl ResolverService {
                 r#"
                 INSERT INTO resolver_pending_submissions
                     (run_id, submission_id, team_id, problem_id, submitted_at, verdict_at_snapshot)
-                SELECT $1, id, team_id, problem_id, submitted_at, status
+                -- These are the post-freeze submissions: at snapshot time no
+                -- verdict exists yet, so the column records 'PENDING' instead
+                -- of the submissions.status lifecycle value it used to store
+                -- (the table is currently write-only, P3-019).
+                SELECT $1, id, team_id, problem_id, submitted_at, 'PENDING'
                 FROM submissions WHERE contest_id = $2 AND submitted_at >= $3
                 ORDER BY submitted_at, id
                 "#,
@@ -372,8 +376,10 @@ impl ResolverService {
         ip: IpAddr,
     ) -> Result<ResolverRunResponse, AppError> {
         require_operator(actor)?;
-        if request.expected_version < 0 || !(500..=60_000).contains(&request.interval_milliseconds)
-        {
+        if request.expected_version < 0 {
+            return Err(AppError::validation("expectedVersion", "must not be negative"));
+        }
+        if !(500..=60_000).contains(&request.interval_milliseconds) {
             return Err(AppError::validation(
                 "intervalMilliseconds",
                 "must be between 500 and 60000",

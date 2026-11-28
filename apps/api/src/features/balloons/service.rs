@@ -393,15 +393,33 @@ pub(crate) async fn generate_for_accepted(
     problem_id: i64,
     accepted: bool,
 ) -> Result<Option<i64>, sqlx::Error> {
-    if !accepted {
-        return Ok(None);
-    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("balloon:{contest_id}:{problem_id}"))
         .execute(&mut **tx)
         .await?;
-    let task_id = sqlx::query_scalar::<_, i64>(
-        r#"
+    let task_id = if !accepted {
+        // A rejudge that revokes the acceptance must also retract the balloon
+        // the first judgement produced (P3-035): pending or in-flight tasks are
+        // cancelled; an already-delivered balloon stays a manual matter.
+        sqlx::query(
+            r#"
+            UPDATE balloon_tasks task
+            SET status = 'CANCELLED', delivered_at = NULL, cancelled_at = now(),
+                cancelled_reason = 'VERDICT_REVOKED', updated_at = now(),
+                version = version + 1
+            WHERE task.submission_id = $1 AND task.contest_id = $2
+                AND task.status IN ('PENDING', 'CLAIMED')
+            RETURNING id
+            "#,
+        )
+        .bind(submission_id)
+        .bind(contest_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        None
+    } else {
+        sqlx::query_scalar::<_, i64>(
+            r#"
         INSERT INTO balloon_tasks
             (contest_id, team_id, problem_id, submission_id, color, status,
              seat_no, team_name, problem_alias)
@@ -427,18 +445,30 @@ pub(crate) async fn generate_for_accepted(
         JOIN teams team ON team.id = submission.team_id
         WHERE submission.id = $1 AND submission.contest_id = $2
             AND submission.team_id = $3 AND submission.problem_id = $4
-        ON CONFLICT (contest_id, team_id, problem_id) DO NOTHING
+        ON CONFLICT (contest_id, team_id, problem_id) DO UPDATE
+            -- A verdict-revoked row must not block the team's genuinely
+            -- re-solved problem: revive it. Operator-cancelled tasks keep
+            -- their decision and still suppress duplicates. Every column is
+            -- table-qualified: the SELECT joins relations (contests,
+            -- submissions, ...) that carry columns of the same names, and
+            -- unqualified references would be ambiguous.
+            SET status = 'PENDING', cancelled_at = NULL, cancelled_reason = NULL,
+                submission_id = EXCLUDED.submission_id, color = EXCLUDED.color,
+                seat_no = EXCLUDED.seat_no, team_name = EXCLUDED.team_name,
+                problem_alias = EXCLUDED.problem_alias, delivered_at = NULL,
+                claimed_at = NULL, claimed_by = NULL, updated_at = now(),
+                version = balloon_tasks.version + 1
+            WHERE balloon_tasks.status = 'CANCELLED'
+                AND balloon_tasks.cancelled_reason = 'VERDICT_REVOKED'
         RETURNING id
         "#,
-    )
-    .bind(submission_id)
-    .bind(contest_id)
-    .bind(team_id)
-    .bind(problem_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(task_id) = task_id else {
-        return Ok(None);
+        )
+        .bind(submission_id)
+        .bind(contest_id)
+        .bind(team_id)
+        .bind(problem_id)
+        .fetch_optional(&mut **tx)
+        .await?
     };
     sqlx::query("UPDATE balloon_tasks SET is_first_blood = false WHERE contest_id = $1 AND problem_id = $2 AND is_first_blood")
         .bind(contest_id).bind(problem_id).execute(&mut **tx).await?;
@@ -454,7 +484,11 @@ pub(crate) async fn generate_for_accepted(
                 AND roster.team_id = candidate.team_id
                 AND roster.participation_type = 'OFFICIAL'
             WHERE candidate.contest_id = $1 AND candidate.problem_id = $2
-              AND candidate.status <> 'CANCELLED'
+              -- Eligibility follows the underlying submission, not the task's
+              -- delivery state: cancelling a balloon must not drift the honour
+              -- to a later team (P3-034), while a rejudged-away acceptance
+              -- genuinely gives it up (P3-035).
+              AND submission.verdict = 'ACCEPTED'
             ORDER BY submission.submitted_at, candidate.team_id, candidate.submission_id
             LIMIT 1
         )
@@ -464,18 +498,20 @@ pub(crate) async fn generate_for_accepted(
     .bind(problem_id)
     .execute(&mut **tx)
     .await?;
-    // Best-effort refresh hint, same semantics as every other enqueue site:
-    // failures are logged inside `enqueue_optional`.
-    crate::features::realtime::outbox::enqueue_optional(
-        outbox,
-        contest_id,
-        "BALLOON_TASK_CREATED",
-        "STAFF",
-        None,
-        json!({"balloonTaskId": task_id, "teamId": team_id, "problemId": problem_id}),
-    )
-    .await;
-    Ok(Some(task_id))
+    if let Some(task_id) = task_id {
+        // Best-effort refresh hint, same semantics as every other enqueue site:
+        // failures are logged inside `enqueue_optional`.
+        crate::features::realtime::outbox::enqueue_optional(
+            outbox,
+            contest_id,
+            "BALLOON_TASK_CREATED",
+            "STAFF",
+            None,
+            json!({"balloonTaskId": task_id, "teamId": team_id, "problemId": problem_id}),
+        )
+        .await;
+    }
+    Ok(task_id)
 }
 
 async fn load(database: &PgPool, id: i64) -> Result<BalloonTaskResponse, AppError> {

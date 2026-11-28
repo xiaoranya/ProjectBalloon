@@ -76,7 +76,9 @@ if ARGV[5] == 'ICPC' then
         if not cell.solved then
             cell.solved = true
             cell.solved_at = t
-            cell.penalty = math.floor((t - start_at) / 60000) + 20 * cell.wa
+            -- Pre-start timestamps clamp at zero like the Rust replay paths;
+            -- floor alone would award negative minutes (P3-021).
+            cell.penalty = math.max(0, math.floor((t - start_at) / 60000)) + 20 * cell.wa
         elseif t < cell.solved_at then
             -- Judgements finish out of submission order, so an earlier
             -- accepted submission can arrive after a later one. `wa` may then
@@ -93,7 +95,7 @@ if ARGV[5] == 'ICPC' then
             if cell.solved then
                 -- A rejection submitted before the accepted one: it adds the
                 -- 20 minute penalty even though it finished later.
-                cell.penalty = math.floor((cell.solved_at - start_at) / 60000) + 20 * cell.wa
+                cell.penalty = math.max(0, math.floor((cell.solved_at - start_at) / 60000)) + 20 * cell.wa
             end
         end
     end
@@ -448,8 +450,7 @@ impl ScoreboardProjection {
         let Some(start_at) = meta.0 else { return Ok(()) };
         let replay: Vec<ReplayRow> = rows
             .into_iter()
-            .map(|(submission_id, verdict, score_milli, submitted_at)| ReplayRow {
-                submission_id,
+            .map(|(_, verdict, score_milli, submitted_at)| ReplayRow {
                 submitted_at_ms: unix_ms(submitted_at),
                 verdict,
                 score_milli,
@@ -479,12 +480,9 @@ impl ScoreboardProjection {
         let start_ms = unix_ms(start_at);
         let rows = load_contest_replay_rows(database, contest_id, None).await?;
         let mut grouped: HashMap<(i64, i64), (i64, Vec<ReplayRow>)> = HashMap::new();
-        for (team_id, problem_id, submission_id, submitted_at, verdict, score_milli, max_score) in
-            rows
-        {
+        for (team_id, problem_id, _, submitted_at, verdict, score_milli, max_score) in rows {
             let entry = grouped.entry((team_id, problem_id)).or_insert((max_score, Vec::new()));
             entry.1.push(ReplayRow {
-                submission_id,
                 submitted_at_ms: unix_ms(submitted_at),
                 verdict,
                 score_milli,
@@ -581,12 +579,9 @@ impl ScoreboardProjection {
             .await
             .map_err(|error| AppError::internal("replay the frozen snapshot", error))?;
         let mut grouped: HashMap<(i64, i64), (i64, Vec<ReplayRow>)> = HashMap::new();
-        for (team_id, problem_id, submission_id, submitted_at, verdict, score_milli, max_score) in
-            rows
-        {
+        for (team_id, problem_id, _, submitted_at, verdict, score_milli, max_score) in rows {
             let entry = grouped.entry((team_id, problem_id)).or_insert((max_score, Vec::new()));
             entry.1.push(ReplayRow {
-                submission_id,
                 submitted_at_ms: unix_ms(submitted_at),
                 verdict,
                 score_milli,
@@ -713,8 +708,6 @@ pub(super) async fn load_contest_replay_rows(
 }
 
 struct ReplayRow {
-    #[allow(dead_code)]
-    submission_id: i64,
     submitted_at_ms: i64,
     verdict: String,
     score_milli: i64,
@@ -739,7 +732,10 @@ fn project_cell(
                 if !cell.solved {
                     cell.solved = true;
                     cell.solved_at = t;
-                    cell.penalty = (t - start_at_ms).div_euclid(60_000) + 20 * cell.wa;
+                    // Pre-start submissions clamp at zero everywhere else
+                    // (helpers/APPLY_SCRIPT); div_euclid alone would let a
+                    // negative minute slip into the rebuilt board (P3-021).
+                    cell.penalty = (t - start_at_ms).div_euclid(60_000).max(0) + 20 * cell.wa;
                 }
             } else if PENALIZED.contains(&row.verdict.as_str())
                 && (!cell.solved || t < cell.solved_at)
@@ -808,11 +804,30 @@ mod tests {
 
     fn row(at_offset_ms: i64, verdict: &str, score: i64) -> ReplayRow {
         ReplayRow {
-            submission_id: 1,
             submitted_at_ms: 1_000_000 + at_offset_ms,
             verdict: verdict.to_owned(),
             score_milli: score,
         }
+    }
+
+    /// A submission timestamped before the contest start clamps at zero
+    /// minutes on every board path (P3-021): the Lua script and the helpers
+    /// path clamp, so the batch replay must not award negative minutes.
+    #[test]
+    fn pre_start_acceptances_clamp_penalty_at_zero() {
+        let cell = project_cell(
+            1_000_000,
+            true,
+            false,
+            0,
+            &[ReplayRow {
+                submitted_at_ms: 900_000,
+                verdict: "ACCEPTED".to_owned(),
+                score_milli: 0,
+            }],
+        );
+        assert!(cell.solved);
+        assert_eq!(cell.penalty, 0, "pre-start minutes must clamp at zero");
     }
 
     /// The incremental Lua rules and the batch replay must agree cell by cell;
