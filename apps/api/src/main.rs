@@ -659,6 +659,7 @@ async fn spawn_background_runners(
                 config.judge_result_reconnect_delay,
                 config.judge_result_prefetch,
             )
+            .with_outbox_option(state.realtime_outbox().cloned())
             .run(shutdown_rx.clone()),
         )
     });

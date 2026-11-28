@@ -144,7 +144,13 @@ async fn archive_requires_quiescence_and_database_enforces_read_only(pool: PgPoo
     let service = ContestService::new(pool.clone());
     assert!(
         service
-            .transition(contest, ContestStatus::Archived, &actor, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .transition(
+                contest,
+                ContestStatus::Archived,
+                None,
+                &actor,
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            )
             .await
             .is_err()
     );
@@ -154,7 +160,7 @@ async fn archive_requires_quiescence_and_database_enforces_read_only(pool: PgPoo
         .await
         .expect("complete resolver");
     let archived = service
-        .transition(contest, ContestStatus::Archived, &actor, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .transition(contest, ContestStatus::Archived, None, &actor, IpAddr::V4(Ipv4Addr::LOCALHOST))
         .await
         .expect("archive");
     assert_eq!(archived.to, ContestStatus::Archived);
@@ -173,4 +179,178 @@ async fn archive_requires_quiescence_and_database_enforces_read_only(pool: PgPoo
             .await
             .is_err()
     );
+}
+
+async fn seed_reopenable_contest(pool: &PgPool, name: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO contests (name, status, visibility, start_at, freeze_at, end_at)
+        VALUES (
+            $1, 'ENDED', 'PRIVATE',
+            date_trunc('second', now()) - interval '3 hours',
+            date_trunc('second', now()) - interval '2 hours',
+            date_trunc('second', now()) - interval '1 hour'
+        )
+        RETURNING id
+        "#,
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("seed ended contest")
+}
+
+fn user_of_type(id: i64, user_type: UserType) -> AuthUser {
+    user_with_permissions(id, user_type, vec![])
+}
+
+fn user_with_permissions(id: i64, user_type: UserType, permissions: Vec<String>) -> AuthUser {
+    AuthUser {
+        id,
+        username: format!("user-{id}"),
+        display_name: format!("User {id}"),
+        user_type,
+        permissions,
+        password_reset_required: false,
+    }
+}
+
+fn corrected_end() -> OffsetDateTime {
+    // Postgres `timestamptz` keeps microseconds; pre-truncate so the
+    // round-tripped value compares exactly.
+    let now = OffsetDateTime::now_utc() + Duration::hours(2);
+    now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .expect("microsecond precision is representable")
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn reopen_requires_a_super_admin_and_a_corrected_end_time(pool: PgPool) {
+    let service = ContestService::new(pool.clone());
+    let contest = seed_reopenable_contest(&pool, "Reopen Contest").await;
+    let staff_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('reopen-staff','hash','Staff','STAFF') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("staff");
+    // The staff user passes the management gate (permission + assignment), so
+    // the reopen policy itself is what refuses them.
+    sqlx::query("INSERT INTO contest_management_assignments (user_id, contest_id) VALUES ($1, $2)")
+        .bind(staff_id)
+        .bind(contest)
+        .execute(&pool)
+        .await
+        .expect("assign contest scope");
+    // A staff member with the contest management permission is still refused.
+    let staff = user_with_permissions(
+        staff_id,
+        UserType::Staff,
+        vec![crate::features::auth::permissions::CONTEST_MANAGE.to_owned()],
+    );
+    let error = service
+        .transition(
+            contest,
+            ContestStatus::Running,
+            Some(corrected_end()),
+            &staff,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        )
+        .await
+        .expect_err("non-super-admin reopen must be refused");
+    assert_eq!(error.code(), "CONTEST_REOPEN_FORBIDDEN");
+
+    // A super administrator without a corrected end time is refused too.
+    let root = user_of_type(
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('reopen-root','hash','Root','SUPER_ADMIN') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("root"),
+        UserType::SuperAdmin,
+    );
+    let error = service
+        .transition(contest, ContestStatus::Running, None, &root, IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .await
+        .expect_err("reopen without a corrected end time must be refused");
+    assert_eq!(error.code(), "VALIDATION_FAILED");
+
+    let corrected = corrected_end();
+    let reopened = service
+        .transition(
+            contest,
+            ContestStatus::Running,
+            Some(corrected),
+            &root,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        )
+        .await
+        .expect("super-admin reopen");
+    assert_eq!(reopened.from, ContestStatus::Ended);
+    assert_eq!(reopened.to, ContestStatus::Running);
+    let (status, end_at): (String, OffsetDateTime) =
+        sqlx::query_as("SELECT status, end_at FROM contests WHERE id = $1")
+            .bind(contest)
+            .fetch_one(&pool)
+            .await
+            .expect("reload contest");
+    assert_eq!(status, "RUNNING");
+    assert_eq!(end_at, corrected);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn reopen_stays_blocked_once_results_are_final(pool: PgPool) {
+    let service = ContestService::new(pool.clone());
+    let contest = seed_reopenable_contest(&pool, "Reopen Contest").await;
+    let root_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('reopen-root2','hash','Root','SUPER_ADMIN') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("root");
+    let root = user_of_type(root_id, UserType::SuperAdmin);
+    sqlx::query(
+        "INSERT INTO resolver_runs (contest_id, official, status, started_at, completed_at) VALUES ($1, true, 'COMPLETED', now(), now())",
+    )
+    .bind(contest)
+    .execute(&pool)
+    .await
+    .expect("seed completed resolver run");
+    let error = service
+        .transition(
+            contest,
+            ContestStatus::Running,
+            Some(corrected_end()),
+            &root,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        )
+        .await
+        .expect_err("reopen after the ceremony must be refused");
+    assert_eq!(error.code(), "CONTEST_REOPEN_RESOLVER_COMPLETED");
+
+    // Same gate after an explicit scoreboard reveal.
+    let contest2 = seed_reopenable_contest(&pool, "Reopen Contest Revealed").await;
+    // The reveal-shape CHECK requires the operator to be recorded with the
+    // reveal timestamp.
+    sqlx::query(
+        "UPDATE contests SET scoreboard_revealed_at = now(), scoreboard_revealed_by_user_id = $2 WHERE id = $1",
+    )
+    .bind(contest2)
+    .bind(root_id)
+    .execute(&pool)
+    .await
+    .expect("reveal scoreboard");
+    let error = service
+        .transition(
+            contest2,
+            ContestStatus::Running,
+            Some(corrected_end()),
+            &root,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        )
+        .await
+        .expect_err("reopen after the reveal must be refused");
+    assert_eq!(error.code(), "CONTEST_REOPEN_ALREADY_REVEALED");
 }

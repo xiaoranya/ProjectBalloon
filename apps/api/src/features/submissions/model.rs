@@ -390,40 +390,11 @@ pub struct ValidatedSubmissionListQuery {
 /// status no longer doubles as the verdict. Every Rust-side branch on a
 /// submission status must go through this enum; the bare strings only remain
 /// inside SQL text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubmissionStatus {
-    Pending,
-    Judging,
-    Completed,
-}
-
-impl SubmissionStatus {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "PENDING",
-            Self::Judging => "JUDGING",
-            Self::Completed => "COMPLETED",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "PENDING" => Self::Pending,
-            "JUDGING" => Self::Judging,
-            "COMPLETED" => Self::Completed,
-            _ => return None,
-        })
-    }
-
-    /// A submission is finished exactly when its lifecycle reached COMPLETED;
-    /// the specific outcome lives in the verdict column.
-    #[must_use]
-    pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed)
-    }
-}
+///
+/// The machine itself lives in the domain crate, next to the contest
+/// lifecycle; this module only re-exports it at the historical path so the
+/// `crate::features::submissions::SubmissionStatus` import sites stay stable.
+pub use project_balloon_domain::SubmissionStatus;
 
 impl SubmissionListQuery {
     pub fn validate(self) -> Result<ValidatedSubmissionListQuery, AppError> {
@@ -616,26 +587,9 @@ mod tests {
     use bytes::Bytes;
 
     use crate::features::submissions::model::{
-        MAX_SOURCE_BYTES, SubmissionStatus, SubmitMetadata, source_fingerprint,
-        source_similarity_signature,
+        MAX_SOURCE_BYTES, SubmitMetadata, source_fingerprint, source_similarity_signature,
     };
     use project_balloon_contracts::JudgeVerdict;
-
-    #[test]
-    fn submission_status_round_trips_every_persisted_value() {
-        const VALUES: &[(&str, SubmissionStatus, bool)] = &[
-            ("PENDING", SubmissionStatus::Pending, false),
-            ("JUDGING", SubmissionStatus::Judging, false),
-            ("COMPLETED", SubmissionStatus::Completed, true),
-        ];
-        for (text, expected, terminal) in VALUES {
-            let parsed = SubmissionStatus::parse(text).expect("parse persisted status");
-            assert_eq!(parsed, *expected);
-            assert_eq!(parsed.as_str(), *text);
-            assert_eq!(parsed.is_terminal(), *terminal, "terminal for {text}");
-            assert_eq!(SubmissionStatus::parse(text.to_lowercase().as_str()), None);
-        }
-    }
 
     #[test]
     fn verdict_as_str_matches_the_nine_persisted_verdict_values() {

@@ -67,6 +67,30 @@ describe('Rust clarification API contract', () => {
     ]);
   });
 
+  it('lists public clarifications on the roster-gated public URL', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse([
+        {
+          id: 11,
+          contestId: 7,
+          scope: 'PROBLEM',
+          problemId: 2,
+          problemAlias: 'A',
+          question: 'Public question',
+          reply: 'Public reply',
+          repliedAt: '2026-07-20T09:03:00Z',
+          createdAt: '2026-07-20T09:00:00Z',
+          updatedAt: '2026-07-20T09:03:00Z',
+        },
+      ]),
+    );
+
+    const published = await clarificationApi.listPublic(7);
+
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/contests/7/clarifications/public');
+    expect(published[0].reply).toBe('Public reply');
+  });
+
   it('uses staff-only detail and exact reply DTO', async () => {
     vi.mocked(fetch)
       .mockResolvedValueOnce(jsonResponse(clarification))

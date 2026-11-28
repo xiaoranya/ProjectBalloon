@@ -117,3 +117,25 @@ pub struct ClarificationResponse {
     pub(super) updated_at: OffsetDateTime,
     pub(super) version: i32,
 }
+
+/// A publicly answered clarification, as seen by any rostered team. Asking
+/// teams stay anonymous: a broadcast reply belongs to the jury, and who asked
+/// it is nobody else's business (requirement 14: public replies reach every
+/// team).
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicClarificationResponse {
+    pub(super) id: i64,
+    pub(super) contest_id: i64,
+    pub(super) scope: String,
+    pub(super) problem_id: Option<i64>,
+    pub(super) problem_alias: Option<String>,
+    pub(super) question: String,
+    pub(super) reply: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub(super) replied_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub(super) created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub(super) updated_at: OffsetDateTime,
+}

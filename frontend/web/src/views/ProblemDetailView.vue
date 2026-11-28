@@ -170,6 +170,7 @@ import { contestApi } from '../api/contest';
 import { getErrorMessage } from '../api/client';
 import type { ContestResponse, ContestProblem } from '../api/types';
 import { languageLabel } from '../utils/format';
+import { randomId } from '../utils/browser';
 import { useI18n } from '../i18n';
 
 const props = defineProps<{ contest: ContestResponse | null }>();
@@ -282,6 +283,32 @@ function onCodeFileRemove() {
   codeFile.value = null;
 }
 
+/**
+ * Idempotency key lifecycle: one key per submit intent. Retrying the exact
+ * same intent (same contest, problem, language and source) reuses the key so
+ * the backend replays the original submission instead of creating a
+ * duplicate; any input change or a successful submit mints a fresh key.
+ */
+let idempotencyKey = randomId();
+let idempotencyIntent = '';
+
+function submitIntent(): string {
+  const file =
+    language.value === 'output'
+      ? sourceFile.value
+      : codeMode.value === 'file'
+        ? codeFile.value
+        : null;
+  const sourcePart =
+    file !== null ? `${file.name}:${file.size}:${file.lastModified}` : source.value;
+  return [contestId.value, problemId.value, language.value, sourcePart].join('\u0000');
+}
+
+function mintIdempotencyKey() {
+  idempotencyKey = randomId();
+  idempotencyIntent = '';
+}
+
 async function submit() {
   if (!language.value) return;
   let file: File;
@@ -299,10 +326,22 @@ async function submit() {
     }
     file = new File([source.value], sourceFileName(), { type: 'text/plain' });
   }
+  const intent = submitIntent();
+  if (intent !== idempotencyIntent) {
+    idempotencyKey = randomId();
+    idempotencyIntent = intent;
+  }
   submitting.value = true;
   submitError.value = '';
   try {
-    const result = await contestApi.submit(contestId.value, problemId.value, language.value, file);
+    const result = await contestApi.submit(
+      contestId.value,
+      problemId.value,
+      language.value,
+      file,
+      idempotencyKey,
+    );
+    mintIdempotencyKey();
     ElMessage.success(t('提交成功，正在等待判题'));
     await router.push(`/contests/${contestId.value}/submissions/${result.submissionId}`);
   } catch (error) {
@@ -320,6 +359,7 @@ watch(
     sourceFile.value = null;
     codeFile.value = null;
     codeMode.value = 'editor';
+    mintIdempotencyKey();
     void loadProblem();
   },
   { immediate: true },

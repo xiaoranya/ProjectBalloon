@@ -15,7 +15,8 @@ use crate::{
 };
 
 use crate::features::clarifications::model::{
-    ClarificationResponse, ConvertRequest, ValidatedAsk, ValidatedReply,
+    ClarificationResponse, ConvertRequest, PublicClarificationResponse, ValidatedAsk,
+    ValidatedReply,
 };
 
 const RATE_LIMIT_MINUTES: i64 = 5;
@@ -120,7 +121,7 @@ impl ClarificationService {
             .fetch_one(&mut *tx).await
             .map_err(|error| AppError::internal("insert clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_ASKED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED").await?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED", false).await?;
         tx.commit().await.map_err(|error| AppError::internal("commit clarification ask", error))?;
         load(&self.database, id).await
     }
@@ -140,6 +141,67 @@ impl ClarificationService {
             "{CLARIFICATION_SQL} JOIN team_accounts account ON account.team_id = clarification.team_id JOIN contest_teams roster ON roster.team_id = clarification.team_id AND roster.contest_id = clarification.contest_id WHERE clarification.contest_id = $1 AND account.user_id = $2 ORDER BY clarification.created_at DESC LIMIT 1000"
         )).bind(contest_id).bind(actor.id).fetch_all(&self.database).await
             .map_err(|error| AppError::internal("list team clarifications", error))
+    }
+
+    /// Every publicly answered clarification in the contest, for any team on
+    /// the roster. Private replies stay hidden and the asking team stays
+    /// anonymous — a broadcast reply belongs to the jury, and who asked it is
+    /// nobody else's business (requirement 14: public replies reach every
+    /// team).
+    pub(super) async fn list_public(
+        &self,
+        contest_id: i64,
+        actor: &AuthUser,
+    ) -> Result<Vec<PublicClarificationResponse>, AppError> {
+        if actor.user_type != UserType::Team {
+            return Err(AppError::forbidden(
+                "TEAM_ACCOUNT_REQUIRED",
+                "Only a team can view public clarifications",
+            ));
+        }
+        if contest_id <= 0 {
+            return Err(contest_not_found());
+        }
+        // Membership gate: one scalar check, then the list itself carries no
+        // per-team filter so every rostered team sees the same set.
+        let rostered = sqlx::query_scalar::<_, bool>(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM contest_teams roster
+                JOIN team_accounts account ON account.team_id = roster.team_id
+                WHERE roster.contest_id = $1 AND account.user_id = $2
+            )
+            "#,
+        )
+        .bind(contest_id)
+        .bind(actor.id)
+        .fetch_one(&self.database)
+        .await
+        .map_err(|error| AppError::internal("check clarification roster", error))?;
+        if !rostered {
+            return Err(contest_not_found());
+        }
+        sqlx::query_as::<_, PublicClarificationResponse>(safe_sql!(
+            r#"
+            SELECT clarification.id, clarification.contest_id, clarification.scope,
+                   clarification.problem_id, clarification.problem_alias,
+                   clarification.question, clarification.reply, clarification.replied_at,
+                   clarification.created_at, clarification.updated_at
+            FROM clarifications clarification
+            JOIN contests contest ON contest.id = clarification.contest_id
+                                 AND contest.deleted_at IS NULL
+            WHERE clarification.contest_id = $1
+              AND clarification.status = 'ANSWERED'
+              AND clarification.reply_visibility = 'PUBLIC'
+            ORDER BY clarification.created_at DESC
+            LIMIT 1000
+            "#
+        ))
+        .bind(contest_id)
+        .fetch_all(&self.database)
+        .await
+        .map_err(|error| AppError::internal("list public clarifications", error))
     }
 
     pub(super) async fn list_all(
@@ -189,7 +251,15 @@ impl ClarificationService {
             .bind(id).bind(command.reply).bind(command.visibility).bind(actor.id)
             .execute(&mut *tx).await.map_err(|error| AppError::internal("reply to clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_REPLIED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "REPLIED").await?;
+        realtime(
+            self.outbox.as_ref(),
+            contest_id,
+            team_id,
+            id,
+            "REPLIED",
+            command.visibility == "PUBLIC",
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification reply", error))?;
@@ -219,7 +289,7 @@ impl ClarificationService {
             .bind(id).bind(actor.id).execute(&mut *tx).await
             .map_err(|error| AppError::internal("close clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_CLOSED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED").await?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED", false).await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification close", error))?;
@@ -303,7 +373,7 @@ impl ClarificationService {
             request_ip,
         )
         .await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED").await?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED", false).await?;
         public_event_tx(self.outbox.as_ref(), contest_id, announcement_id, "PUBLISHED").await?;
         tx.commit()
             .await
@@ -427,8 +497,16 @@ async fn realtime(
     team_id: i64,
     id: i64,
     action: &str,
+    broadcast_public: bool,
 ) -> Result<(), AppError> {
-    for (scope, recipient) in [("STAFF", None), ("TEAM", Some(team_id))] {
+    // A PUBLIC event carries only the clarification id — the content stays
+    // behind the team-authenticated list endpoint — but it lets every rostered
+    // team's stream trigger the refresh that requirement 14 promises.
+    let mut scopes: Vec<(&str, Option<i64>)> = vec![("STAFF", None), ("TEAM", Some(team_id))];
+    if broadcast_public {
+        scopes.push(("PUBLIC", None));
+    }
+    for (scope, recipient) in scopes {
         crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
@@ -447,4 +525,10 @@ async fn realtime(
 
 fn clarification_not_found() -> AppError {
     AppError::not_found("CLARIFICATION_NOT_FOUND", "Clarification was not found")
+}
+
+/// Public lists answer 404 for anything a rostered team cannot see, matching
+/// `contests::require_team_id` and keeping unrostered contests unenumerable.
+fn contest_not_found() -> AppError {
+    AppError::not_found("CONTEST_NOT_FOUND", "Contest was not found")
 }

@@ -217,7 +217,12 @@ pub async fn transition(
 ) -> Result<Json<LifecycleTransitionResponse>, AppError> {
     let Json(request) = payload
         .map_err(|_| AppError::validation("request", "must contain a valid lifecycle target"))?;
-    Ok(Json(state.contests().transition(contest_id, request.to, context.user(), peer.ip()).await?))
+    Ok(Json(
+        state
+            .contests()
+            .transition(contest_id, request.to, request.end_at, context.user(), peer.ip())
+            .await?,
+    ))
 }
 
 #[utoipa::path(

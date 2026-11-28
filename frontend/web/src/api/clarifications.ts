@@ -39,6 +39,23 @@ export interface Clarification {
   version: number;
 }
 
+/**
+ * A publicly answered clarification as seen by any rostered team. Asking
+ * teams stay anonymous: the backend never includes team identity here.
+ */
+export interface PublicClarification {
+  id: number;
+  contestId: number;
+  scope: ClarificationScope;
+  problemId: number | null;
+  problemAlias: string | null;
+  question: string;
+  reply: string;
+  repliedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Announcement {
   id: number;
   contestId: number;
@@ -73,6 +90,10 @@ export const clarificationApi = {
 
   listMine(contestId: number) {
     return apiRequest<Clarification[]>(contestPath(contestId, '/mine'));
+  },
+
+  listPublic(contestId: number) {
+    return apiRequest<PublicClarification[]>(contestPath(contestId, '/public'));
   },
 
   listAll(contestId: number, status?: ClarificationStatus) {

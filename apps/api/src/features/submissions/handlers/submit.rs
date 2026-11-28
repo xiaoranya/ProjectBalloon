@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use axum::{
     Json,
     extract::{ConnectInfo, Multipart, Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
 };
 
 use crate::{
@@ -40,9 +40,15 @@ pub async fn submit(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(contest_id): Path<i64>,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<SubmitResponse>), AppError> {
     context.require_password_ready()?;
+    // Optional client retry key: the same key with the same content replays
+    // the original submission instead of creating a duplicate with a second
+    // penalty (P2-19).
+    let idempotency_key =
+        headers.get("Idempotency-Key").and_then(|value| value.to_str().ok()).map(str::to_owned);
     let mut metadata = None;
     let mut source = None;
     while let Some(field) = multipart
@@ -83,8 +89,10 @@ pub async fn submit(
     let (filename, source) = source.ok_or_else(|| AppError::validation("source", "is required"))?;
     let command = metadata.validate(&filename, source)?;
     let storage = required_storage(&state)?;
-    let response =
-        state.submissions().submit(contest_id, command, context.user(), peer.ip(), storage).await?;
+    let response = state
+        .submissions()
+        .submit(contest_id, command, idempotency_key.as_deref(), context.user(), peer.ip(), storage)
+        .await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
 

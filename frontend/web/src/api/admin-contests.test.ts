@@ -130,17 +130,26 @@ describe('Rust contest administration API contract', () => {
         jsonResponse({ headerName: 'X-XSRF-TOKEN', parameterName: '_csrf', token: 'token' }),
       )
       .mockResolvedValueOnce(jsonResponse({ contestId: 42, to: 'RUNNING' }))
+      .mockResolvedValueOnce(jsonResponse({ contestId: 43, to: 'RUNNING' }))
       .mockResolvedValueOnce(jsonResponse({ contestId: 42, endAt: '2026-07-20T14:00:00Z' }));
 
     await adminContestApi.transitionContest(42, 'RUNNING');
+    await adminContestApi.transitionContest(43, 'RUNNING', '2026-07-20T18:00:00Z');
     await adminContestApi.extendContest(42, '2026-07-20T12:00:00Z', '2026-07-20T14:00:00Z');
 
     expect(fetchMock.mock.calls[1][0]).toBe('/api/contests/42/transitions');
     expect(fetchMock.mock.calls[1][1]).toEqual(
       expect.objectContaining({ body: JSON.stringify({ to: 'RUNNING' }) }),
     );
-    expect(fetchMock.mock.calls[2][0]).toBe('/api/contests/42/extensions');
+    // Re-opening an ended contest carries the corrected end time.
+    expect(fetchMock.mock.calls[2][0]).toBe('/api/contests/43/transitions');
     expect(fetchMock.mock.calls[2][1]).toEqual(
+      expect.objectContaining({
+        body: JSON.stringify({ to: 'RUNNING', endAt: '2026-07-20T18:00:00Z' }),
+      }),
+    );
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/contests/42/extensions');
+    expect(fetchMock.mock.calls[3][1]).toEqual(
       expect.objectContaining({
         body: JSON.stringify({
           expectedEndAt: '2026-07-20T12:00:00Z',

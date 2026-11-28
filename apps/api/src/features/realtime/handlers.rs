@@ -43,18 +43,31 @@ fn admission_rejected(state: &AppState) -> AppError {
 async fn replay(
     state: &AppState,
     contest_id: i64,
-    scope: RealtimeScope,
+    scopes: &[RealtimeScope],
     team_id: Option<i64>,
     last_event_id: Option<Uuid>,
 ) -> Vec<RealtimeEvent> {
     let Some(last_event_id) = last_event_id else { return Vec::new() };
     let Some(outbox) = state.realtime_outbox() else { return Vec::new() };
-    match outbox.load_replay(contest_id, scope, team_id, last_event_id).await {
+    match outbox.load_replay(contest_id, scopes, team_id, last_event_id).await {
         Ok(replay) => replay,
         Err(error) => {
             tracing::warn!(?error, %contest_id, "realtime replay lookup failed; continuing without replay");
             Vec::new()
         }
+    }
+}
+
+/// Whether a subscribed stream should emit an event by scope. A TEAM stream
+/// also receives PUBLIC events (broadcast clarification replies reach every
+/// rostered team, requirement 14); the caller separately gates TEAM events on
+/// the subscriber's own `team_id`. STAFF and PUBLIC streams keep their
+/// single-scope filters.
+fn event_matches_stream(scope: RealtimeScope, event: &RealtimeEvent) -> bool {
+    match (scope, event.scope) {
+        (RealtimeScope::Team, RealtimeScope::Public) => true,
+        (RealtimeScope::Team, RealtimeScope::Team) => true,
+        (stream, event_scope) => stream == event_scope,
     }
 }
 
@@ -73,7 +86,7 @@ pub async fn subscribe_public(
     // Subscribe first: reading the replay before the subscription left a window
     // in which an event was neither replayed nor broadcast.
     let receiver = state.realtime().subscribe();
-    let replay = replay(&state, contest_id, RealtimeScope::Public, None, last_event_id.0).await;
+    let replay = replay(&state, contest_id, &[RealtimeScope::Public], None, last_event_id.0).await;
     Ok(stream_response(
         receiver,
         state.shutdown_receiver(),
@@ -115,7 +128,7 @@ pub async fn subscribe_staff(
     }
     let permit = state.realtime().admit(peer.ip()).ok_or_else(|| admission_rejected(&state))?;
     let receiver = state.realtime().subscribe();
-    let replay = replay(&state, contest_id, RealtimeScope::Staff, None, last_event_id.0).await;
+    let replay = replay(&state, contest_id, &[RealtimeScope::Staff], None, last_event_id.0).await;
     Ok(stream_response(
         receiver,
         state.shutdown_receiver(),
@@ -142,8 +155,16 @@ pub async fn subscribe_team(
     let team_id = state.contests().require_team_id(contest_id, context.user().id).await?;
     let permit = state.realtime().admit(peer.ip()).ok_or_else(|| admission_rejected(&state))?;
     let receiver = state.realtime().subscribe();
-    let replay =
-        replay(&state, contest_id, RealtimeScope::Team, Some(team_id), last_event_id.0).await;
+    // The team stream also replays PUBLIC events: a broadcast clarification
+    // reply must survive a reconnect.
+    let replay = replay(
+        &state,
+        contest_id,
+        &[RealtimeScope::Team, RealtimeScope::Public],
+        Some(team_id),
+        last_event_id.0,
+    )
+    .await;
     Ok(stream_response(
         receiver,
         state.shutdown_receiver(),
@@ -230,8 +251,9 @@ fn stream_response(
                         match received {
                             Ok(envelope)
                                 if envelope.event.contest_id == contest_id
-                                    && envelope.event.scope == scope
-                                    && envelope.team_id == team_id =>
+                                    && event_matches_stream(scope, &envelope.event)
+                                    && (envelope.event.scope != RealtimeScope::Team
+                                        || envelope.team_id == team_id) =>
                             {
                                 if replayed.remove(&envelope.event.id) {
                                     continue;
@@ -302,9 +324,10 @@ mod tests {
     use tokio::sync::watch;
     use uuid::Uuid;
 
-    use super::{LastEventId, stream_response};
+    use super::{LastEventId, event_matches_stream, stream_response};
     use crate::features::realtime::handlers::RealtimeScope;
     use crate::features::realtime::hub::{RealtimeEnvelope, RealtimeHub};
+    use project_balloon_contracts::RealtimeEvent;
 
     #[tokio::test]
     async fn sse_stream_terminates_when_shutdown_fires() {
@@ -466,7 +489,12 @@ mod tests {
         }
 
         let replay = outbox
-            .load_replay(contest_id, RealtimeScope::Team, Some(12), anchor.event_id)
+            .load_replay(
+                contest_id,
+                &[RealtimeScope::Team, RealtimeScope::Public],
+                Some(12),
+                anchor.event_id,
+            )
             .await
             .expect("load replay");
         let ids: Vec<Uuid> = replay.iter().map(|event| event.id).collect();
@@ -489,7 +517,7 @@ mod tests {
         outbox.enqueue(&entry).await.expect("enqueue replay entry");
 
         let replay = outbox
-            .load_replay(contest_id, RealtimeScope::Public, None, Uuid::new_v4())
+            .load_replay(contest_id, &[RealtimeScope::Public], None, Uuid::new_v4())
             .await
             .expect("load replay with unknown anchor");
         assert!(replay.is_empty(), "an unknown anchor must yield no replay");
@@ -510,10 +538,60 @@ mod tests {
         }
 
         let replay = outbox
-            .load_replay(contest_id, RealtimeScope::Staff, None, anchor.event_id)
+            .load_replay(contest_id, &[RealtimeScope::Staff], None, anchor.event_id)
             .await
             .expect("load staff replay");
         let ids: Vec<Uuid> = replay.iter().map(|event| event.id).collect();
         assert_eq!(ids, vec![teamless.event_id]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Redis reachable at PROJECT_BALLOON_TEST_REDIS_URL"]
+    async fn team_replay_includes_public_events() {
+        let outbox = test_outbox().await;
+        let contest_id = 10;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp() * 1_000;
+        let anchor = outbox_entry(contest_id, "TEAM", Some(21), now - 4 * 60 * 1000, "ANCHOR");
+        let broadcast =
+            outbox_entry(contest_id, "PUBLIC", None, now - 2 * 60 * 1000, "CLARIFICATION_UPDATED");
+        let other_team = outbox_entry(contest_id, "TEAM", Some(22), now - 90_000, "OTHER_TEAM");
+        for entry in [&anchor, &broadcast, &other_team] {
+            outbox.enqueue(entry).await.expect("enqueue replay entry");
+        }
+
+        let replay = outbox
+            .load_replay(
+                contest_id,
+                &[RealtimeScope::Team, RealtimeScope::Public],
+                Some(21),
+                anchor.event_id,
+            )
+            .await
+            .expect("load team replay");
+        let ids: Vec<Uuid> = replay.iter().map(|event| event.id).collect();
+        assert_eq!(ids, vec![broadcast.event_id], "public broadcasts reach team streams");
+    }
+
+    #[test]
+    fn team_streams_admit_public_events_but_staff_and_public_stay_single_scope() {
+        let event = |scope| RealtimeEvent {
+            id: Uuid::new_v4(),
+            version: 1,
+            event_type: "CLARIFICATION_UPDATED".into(),
+            scope,
+            contest_id: 1,
+            occurred_at: time::OffsetDateTime::UNIX_EPOCH,
+            payload: serde_json::json!({}),
+        };
+        let team_stream = RealtimeScope::Team;
+        assert!(event_matches_stream(team_stream, &event(RealtimeScope::Team)));
+        assert!(event_matches_stream(team_stream, &event(RealtimeScope::Public)));
+        assert!(!event_matches_stream(team_stream, &event(RealtimeScope::Staff)));
+        let staff_stream = RealtimeScope::Staff;
+        assert!(event_matches_stream(staff_stream, &event(RealtimeScope::Staff)));
+        assert!(!event_matches_stream(staff_stream, &event(RealtimeScope::Public)));
+        let public_stream = RealtimeScope::Public;
+        assert!(event_matches_stream(public_stream, &event(RealtimeScope::Public)));
+        assert!(!event_matches_stream(public_stream, &event(RealtimeScope::Team)));
     }
 }

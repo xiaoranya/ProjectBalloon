@@ -1,18 +1,48 @@
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubmissionState {
+/// The lifecycle state persisted in `submissions.status`:
+/// PENDING -> JUDGING -> COMPLETED. The judging outcome is a separate
+/// `submissions.verdict` column holding a
+/// [`project_balloon_contracts::JudgeVerdict`] (null until COMPLETED), so a
+/// submission's status never doubles as its verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SubmissionStatus {
     Pending,
     Judging,
-    Accepted,
-    WrongAnswer,
-    TimeLimitExceeded,
-    MemoryLimitExceeded,
-    RuntimeError,
-    CompileError,
-    OutputLimitExceeded,
-    SystemError,
-    Cancelled,
+    Completed,
+}
+
+impl SubmissionStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "PENDING",
+            Self::Judging => "JUDGING",
+            Self::Completed => "COMPLETED",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "PENDING" => Self::Pending,
+            "JUDGING" => Self::Judging,
+            "COMPLETED" => Self::Completed,
+            _ => return None,
+        })
+    }
+
+    /// A submission is finished exactly when its lifecycle reached COMPLETED;
+    /// the specific outcome lives in the verdict column.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed)
+    }
+
+    #[must_use]
+    pub const fn can_transition_to(self, next: Self) -> bool {
+        matches!((self, next), (Self::Pending, Self::Judging) | (Self::Judging, Self::Completed))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +64,11 @@ impl ContestState {
                 | (Self::FrozenConfig, Self::Running)
                 | (Self::Running, Self::Paused | Self::Ended)
                 | (Self::Paused, Self::Running)
+                // Reopening an ended contest is a controlled super-administrator
+                // action (service layer enforces the role, the pre-resolver
+                // gate and the corrected end time); the domain only admits the
+                // edge so a mistaken end time stays recoverable.
+                | (Self::Ended, Self::Running)
                 | (Self::Ended, Self::Archived)
         )
     }
@@ -94,43 +129,6 @@ pub fn validate_contest_end_extension(
     Ok(current_end)
 }
 
-impl SubmissionState {
-    /// Final verdicts and cancellation end the judging lifecycle. Rejudging
-    /// deliberately bypasses this machine: an operator resets a submission
-    /// from any state back to `Pending` and supersedes its judgement, which is
-    /// an administrative action rather than a judged transition.
-    #[must_use]
-    pub const fn is_terminal(self) -> bool {
-        !matches!(self, Self::Pending | Self::Judging)
-    }
-
-    #[must_use]
-    pub const fn can_transition_to(self, next: Self) -> bool {
-        use SubmissionState::{
-            Accepted, Cancelled, CompileError, Judging, MemoryLimitExceeded, OutputLimitExceeded,
-            Pending, RuntimeError, SystemError, TimeLimitExceeded, WrongAnswer,
-        };
-
-        match self {
-            Pending => matches!(next, Judging | Cancelled),
-            Judging => matches!(
-                next,
-                Accepted
-                    | WrongAnswer
-                    | TimeLimitExceeded
-                    | MemoryLimitExceeded
-                    | RuntimeError
-                    | CompileError
-                    | OutputLimitExceeded
-                    | SystemError
-                    | Cancelled
-            ),
-            Accepted | WrongAnswer | TimeLimitExceeded | MemoryLimitExceeded | RuntimeError
-            | CompileError | OutputLimitExceeded | SystemError | Cancelled => false,
-        }
-    }
-}
-
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 pub enum ContestScheduleError {
     #[error("contest start time is after freeze time")]
@@ -165,15 +163,33 @@ pub enum ContestExtensionError {
 mod tests {
     use crate::{
         ContestExtensionError, ContestSchedule, ContestState, ContestTransitionError,
-        SubmissionState, validate_contest_end_extension, validate_contest_transition,
+        SubmissionStatus, validate_contest_end_extension, validate_contest_transition,
     };
     use time::{Duration, OffsetDateTime};
 
     #[test]
-    fn terminal_submission_state_cannot_transition() {
-        assert!(SubmissionState::Pending.can_transition_to(SubmissionState::Judging));
-        assert!(SubmissionState::Judging.can_transition_to(SubmissionState::Accepted));
-        assert!(!SubmissionState::Accepted.can_transition_to(SubmissionState::Judging));
+    fn submission_status_round_trips_the_persisted_literals() {
+        const VALUES: &[(&str, SubmissionStatus, bool)] = &[
+            ("PENDING", SubmissionStatus::Pending, false),
+            ("JUDGING", SubmissionStatus::Judging, false),
+            ("COMPLETED", SubmissionStatus::Completed, true),
+        ];
+        for (text, expected, terminal) in VALUES {
+            let parsed = SubmissionStatus::parse(text).expect("parse persisted status");
+            assert_eq!(parsed, *expected);
+            assert_eq!(parsed.as_str(), *text);
+            assert_eq!(parsed.is_terminal(), *terminal, "terminal for {text}");
+            assert_eq!(SubmissionStatus::parse(text.to_lowercase().as_str()), None);
+        }
+        assert_eq!(SubmissionStatus::parse("CANCELLED"), None);
+    }
+
+    #[test]
+    fn submission_lifecycle_has_only_reviewed_edges() {
+        assert!(SubmissionStatus::Pending.can_transition_to(SubmissionStatus::Judging));
+        assert!(SubmissionStatus::Judging.can_transition_to(SubmissionStatus::Completed));
+        assert!(!SubmissionStatus::Pending.can_transition_to(SubmissionStatus::Completed));
+        assert!(!SubmissionStatus::Completed.can_transition_to(SubmissionStatus::Judging));
     }
 
     #[test]
@@ -182,6 +198,8 @@ mod tests {
         assert!(ContestState::Running.can_transition_to(ContestState::Paused));
         assert!(ContestState::Running.can_transition_to(ContestState::Ended));
         assert!(ContestState::Paused.can_transition_to(ContestState::Running));
+        assert!(ContestState::Ended.can_transition_to(ContestState::Running));
+        assert!(ContestState::Ended.can_transition_to(ContestState::Archived));
         assert!(!ContestState::Draft.can_transition_to(ContestState::Running));
         assert!(!ContestState::Archived.can_transition_to(ContestState::Draft));
     }

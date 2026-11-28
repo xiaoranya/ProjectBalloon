@@ -265,8 +265,7 @@ pub(super) async fn require_access(
                t.foreground_color AS custom_foreground_color,
                t.accent_color AS custom_accent_color,
                t.font_family AS custom_font_family,t.density AS custom_density,
-               t.show_clock AS custom_show_clock,t.show_logo AS custom_show_logo,
-               t.logo_object_key AS custom_logo_object_key,c.updated_at
+               t.show_clock AS custom_show_clock,t.show_logo AS custom_show_logo,c.updated_at
         FROM presentation_configs c
         LEFT JOIN presentation_templates t
             ON t.id=c.custom_template_id
@@ -280,13 +279,6 @@ pub(super) async fn require_access(
     .map_err(|e| AppError::internal("load published presentation", e))?
     .ok_or_else(|| {
         AppError::not_found("PRESENTATION_NOT_PUBLISHED", "Presentation is not published")
-    })
-    // Public projections (SCREEN needs no token at all) must not carry the
-    // template's storage key: it names an object in the internal bucket and
-    // handlers are not allowed to expose object keys.
-    .map(|mut config| {
-        config.custom_logo_object_key = None;
-        config
     })
 }
 

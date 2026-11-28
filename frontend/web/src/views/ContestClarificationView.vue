@@ -121,6 +121,38 @@
                 </p>
               </article>
             </div>
+            <template v-if="publicClarifications.length > 0">
+              <div class="clarification-list-heading">
+                <div>
+                  <h2>{{ t('公开答疑') }}</h2>
+                  <p>{{ t('裁判公开回复的问答，全体在册队伍可见。') }}</p>
+                </div>
+              </div>
+              <div class="clarification-cards">
+                <article
+                  v-for="item in publicOnlyClarifications"
+                  :key="`public-${item.id}`"
+                  class="clarification-card"
+                >
+                  <div class="clarification-card-meta">
+                    <div>
+                      <ElTag type="success" effect="plain">{{ t('公开') }}</ElTag>
+                      <ElTag v-if="item.problemAlias" type="info" effect="plain">{{
+                        t('题目 {alias}', { alias: item.problemAlias ?? '' })
+                      }}</ElTag>
+                      <ElTag v-else type="info" effect="plain">{{ t('通用') }}</ElTag>
+                    </div>
+                    <time>{{ formatDateTime(item.createdAt) }}</time>
+                  </div>
+                  <h3>{{ item.question }}</h3>
+                  <div class="clarification-reply">
+                    <strong>{{ t('裁判回复') }}</strong>
+                    <p>{{ item.reply }}</p>
+                    <small>{{ formatDateTime(item.repliedAt) }}</small>
+                  </div>
+                </article>
+              </div>
+            </template>
           </div>
         </ElCol>
       </ElRow>
@@ -138,6 +170,7 @@ import {
   type Clarification,
   type ClarificationScope,
   type ClarificationStatus,
+  type PublicClarification,
 } from '../api/clarifications';
 import { contestApi } from '../api/contest';
 import { getErrorMessage } from '../api/client';
@@ -154,6 +187,7 @@ const contestId = computed(() => Number(route.params.contestId));
 const { t } = useI18n();
 const problems = ref<ContestProblem[]>([]);
 const clarifications = ref<Clarification[]>([]);
+const publicClarifications = ref<PublicClarification[]>([]);
 const loading = ref(false);
 const submitting = ref(false);
 const errorMessage = ref('');
@@ -169,6 +203,15 @@ const canSubmit = computed(
   () => form.question.trim().length > 0 && (form.scope === 'GENERAL' || form.problemId !== null),
 );
 
+/**
+ * The public endpoint also returns this team's own PUBLIC replies; those are
+ * already rendered in "我的问题", so deduplicate by id to avoid double cards.
+ */
+const publicOnlyClarifications = computed(() => {
+  const mineIds = new Set(clarifications.value.map((item) => item.id));
+  return publicClarifications.value.filter((item) => !mineIds.has(item.id));
+});
+
 function statusLabel(status: ClarificationStatus) {
   return t({ PENDING: '待回复', ANSWERED: '已回复', CLOSED: '已关闭' }[status] ?? status);
 }
@@ -180,7 +223,12 @@ function statusType(status: ClarificationStatus): 'warning' | 'success' | 'info'
 async function loadClarifications(silent = true) {
   if (!silent) loading.value = true;
   try {
-    clarifications.value = await clarificationApi.listMine(contestId.value);
+    const [mine, published] = await Promise.all([
+      clarificationApi.listMine(contestId.value),
+      clarificationApi.listPublic(contestId.value),
+    ]);
+    clarifications.value = mine;
+    publicClarifications.value = published;
     errorMessage.value = '';
   } catch (error) {
     if (!silent) errorMessage.value = getErrorMessage(error);

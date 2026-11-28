@@ -153,10 +153,12 @@ export const adminContestApi = {
       body: payload,
     });
   },
-  transitionContest(contestId: number, to: ContestStatus) {
+  transitionContest(contestId: number, to: ContestStatus, endAt?: string) {
     return apiRequest<LifecycleTransitionResponse>(`/api/contests/${contestId}/transitions`, {
       method: 'POST',
-      body: { to },
+      // Re-opening an ENDED contest requires a new endAt; other transitions
+      // omit the field entirely (JSON.stringify drops undefined keys).
+      body: { to, endAt },
     });
   },
   extendContest(contestId: number, expectedEndAt: string, newEndAt: string) {

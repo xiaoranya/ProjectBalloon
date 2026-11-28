@@ -22,7 +22,6 @@ export interface PresentationConfig {
   customDensity?: 'COMPACT' | 'COMFORTABLE' | 'SPACIOUS' | null;
   customShowClock?: boolean | null;
   customShowLogo?: boolean | null;
-  customLogoObjectKey?: string | null;
   updatedAt: string | null;
 }
 export type PresentationConfigPayload = Pick<

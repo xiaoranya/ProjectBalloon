@@ -211,3 +211,38 @@ async fn submission_status_and_verdict_stay_consistent(pool: PgPool) {
         "unknown verdict literals must be rejected"
     );
 }
+
+/// Migration 0004 (P2-90) adds five more domain CHECK constraints. They are all
+/// `NOT VALID` on purpose: they bind new writes immediately while historical
+/// rows that predate Rust-side validation keep the database startable, and a
+/// later migration can validate them once a data survey confirms the history.
+/// A future `VALIDATE CONSTRAINT` must flip these assertions deliberately.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn migration_0004_constraints_exist_and_stay_not_valid(pool: PgPool) {
+    let constraints: Vec<(String, bool)> = sqlx::query_as(
+        r#"
+        SELECT conname, convalidated
+        FROM pg_constraint
+        WHERE conname IN (
+            'users_user_type_known',
+            'submissions_language_known',
+            'judgements_verdict_known',
+            'runs_verdict_known',
+            'submissions_scope_shape'
+        )
+        ORDER BY conname
+        "#,
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("load migration 0004 CHECK constraints");
+    assert_eq!(constraints.len(), 5, "all migration 0004 CHECK constraints must exist");
+
+    for (name, validated) in constraints {
+        assert!(
+            !validated,
+            "{name} must stay NOT VALID until a deliberate data-survey migration validates it"
+        );
+    }
+}

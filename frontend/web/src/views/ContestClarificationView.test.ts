@@ -5,13 +5,14 @@ import ContestClarificationView from './ContestClarificationView.vue';
 const mocks = vi.hoisted(() => ({
   listProblems: vi.fn(),
   listMine: vi.fn(),
+  listPublic: vi.fn(),
   ask: vi.fn(),
   subscribe: vi.fn(),
   success: vi.fn(),
 }));
 vi.mock('../api/contest', () => ({ contestApi: { listProblems: mocks.listProblems } }));
 vi.mock('../api/clarifications', () => ({
-  clarificationApi: { listMine: mocks.listMine, ask: mocks.ask },
+  clarificationApi: { listMine: mocks.listMine, listPublic: mocks.listPublic, ask: mocks.ask },
 }));
 vi.mock('../realtime/contest-events', () => ({ subscribeContestEvents: mocks.subscribe }));
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { contestId: '7' } }) }));
@@ -41,10 +42,24 @@ const clarification = {
   version: 1,
 };
 
+const publicClarification = {
+  id: 11,
+  contestId: 7,
+  scope: 'PROBLEM',
+  problemId: 2,
+  problemAlias: 'A',
+  question: 'May we assume 32-bit integers?',
+  reply: 'Yes.',
+  repliedAt: '2026-07-20T09:03:00Z',
+  createdAt: '2026-07-20T09:00:00Z',
+  updatedAt: '2026-07-20T09:03:00Z',
+};
+
 describe('ContestClarificationView', () => {
   beforeEach(() => {
     mocks.listProblems.mockResolvedValue([{ problemId: 2, alias: 'A', title: 'Balloons' }]);
     mocks.listMine.mockResolvedValue([clarification]);
+    mocks.listPublic.mockResolvedValue([publicClarification]);
     mocks.subscribe.mockReturnValue({ stop: vi.fn() });
   });
   afterEach(() => vi.clearAllMocks());
@@ -55,6 +70,7 @@ describe('ContestClarificationView', () => {
 
     expect(mocks.listProblems).toHaveBeenCalledWith(7);
     expect(mocks.listMine).toHaveBeenCalledWith(7);
+    expect(mocks.listPublic).toHaveBeenCalledWith(7);
     expect(mocks.subscribe).toHaveBeenCalledWith(
       expect.objectContaining({
         contestId: 7,
@@ -74,6 +90,22 @@ describe('ContestClarificationView', () => {
     expect(wrapper.text()).not.toContain('Sensitive Team');
     expect(wrapper.text()).not.toContain('44');
     expect(wrapper.text()).not.toContain('55');
+  });
+
+  it('renders public clarifications with a public badge, without duplicating own rows', async () => {
+    const wrapper = mount(ContestClarificationView);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('公开答疑');
+    expect(wrapper.text()).toContain('May we assume 32-bit integers?');
+    expect(wrapper.text()).toContain('Yes.');
+
+    // A public reply that is also in listMine renders once, under 我的问题.
+    mocks.listPublic.mockResolvedValue([{ ...publicClarification, id: 9 }]);
+    const deduplicated = mount(ContestClarificationView);
+    await flushPromises();
+    expect(deduplicated.html().split('Is the input sorted?').length - 1).toBe(1);
+    expect(deduplicated.text()).not.toContain('May we assume 32-bit integers?');
   });
 
   it('submits the exact problem-scoped DTO', async () => {
