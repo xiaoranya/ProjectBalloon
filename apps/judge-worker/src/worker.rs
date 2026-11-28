@@ -97,6 +97,10 @@ impl<A: ArtifactPreparer, S: SandboxJudge> JudgeEngine<A, S> {
         started_at: OffsetDateTime,
         reason: String,
     ) -> JudgeResult {
+        // The reason travels into the team-visible compile log, so it must
+        // not carry host paths; the unredacted detail stays in the worker's
+        // own log via the warn! sites (P3-075).
+        let sanitized = sanitize_reason(&reason);
         JudgeResult {
             schema_version: JUDGE_RESULT_SCHEMA_VERSION,
             message_id: task.judgement_id,
@@ -106,7 +110,7 @@ impl<A: ArtifactPreparer, S: SandboxJudge> JudgeEngine<A, S> {
             verdict: JudgeVerdict::SystemError,
             total_time_ms: 0,
             peak_memory_kb: 0,
-            compile_log: Some(truncate_utf8(&reason, 64 * 1024)),
+            compile_log: Some(truncate_utf8(&sanitized, 64 * 1024)),
             started_at,
             completed_at: OffsetDateTime::now_utc(),
             runs: Vec::new(),
@@ -173,11 +177,44 @@ impl<A: ArtifactPreparer, S: SandboxJudge> JudgeTaskHandler for JudgeEngine<A, S
             Err(error @ SandboxError::InvalidTestdata(_)) => {
                 Ok(self.system_error_result(task, started_at, error.to_string()))
             }
+            // A language this worker slice does not enable is permanent for
+            // this queue: retrying eight times just burns the budget (P3-076).
+            Err(error @ SandboxError::UnsupportedLanguage(_)) => {
+                Err(TaskFailure::dead(error.to_string()))
+            }
             Err(error) if retry_budget_exhausted(retry_count) => {
                 Ok(self.system_error_result(task, started_at, error.to_string()))
             }
             Err(error) => Err(TaskFailure::retry(error.to_string())),
         }
+    }
+}
+
+/// Strips host filesystem paths from a failure reason before it reaches a
+/// team-visible log (P3-075). Tokens that look like absolute or home-relative
+/// paths are dropped; the surrounding words keep the failure recognisable.
+fn sanitize_reason(reason: &str) -> String {
+    let cleaned: Vec<&str> = reason
+        .split_whitespace()
+        .filter(|token| !token.starts_with('/') && !token.starts_with("~/"))
+        .collect();
+    if cleaned.is_empty() { "internal judging error".to_owned() } else { cleaned.join(" ") }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    #[test]
+    fn sanitize_reason_redacts_host_paths_but_keeps_meaning() {
+        let sanitized = super::sanitize_reason(
+            "sandbox prepare failed: /home/judge/cache/jobs/abc/x.zip: no such file",
+        );
+        assert!(!sanitized.contains("/home/judge"), "host path must be redacted: {sanitized}");
+        assert!(sanitized.contains("sandbox"), "the failure context survives");
+        assert_eq!(
+            super::sanitize_reason("/only/a/path"),
+            "internal judging error",
+            "an all-path reason collapses to the fixed summary"
+        );
     }
 }
 

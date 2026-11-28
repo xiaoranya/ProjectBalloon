@@ -342,11 +342,26 @@ impl ArtifactManager {
             remove_if_present(&temporary).await?;
             return Err(error);
         }
-        set_private_file_permissions(&temporary).await?;
-        tokio::fs::rename(&temporary, &path)
-            .await
-            .map_err(|error| with_path_context(error, "publish test-data cache entry", &path))?;
+        // Permission/rename failures must not strand the .tmp debris either
+        // (P3-070).
+        let publish = async {
+            set_private_file_permissions(&temporary).await?;
+            tokio::fs::rename(&temporary, &path).await.map_err(|error| {
+                ArtifactError::Io(with_path_context(error, "publish test-data cache entry", &path))
+            })
+        };
+        if let Err(error) = publish.await {
+            remove_if_present(&temporary).await?;
+            return Err(error);
+        }
         self.evict_testdata_cache(&path).await;
+        // A concurrent prepare's eviction pass may have removed this entry
+        // (its `keep` differs). One re-download closes the race (P3-071);
+        // losing the second round is left to the normal re-fetch path.
+        if !path.is_file() {
+            warn!(file = %path.display(), "just-stored cache entry was evicted concurrently; refetching once");
+            return Box::pin(self.cached_testdata(task)).await;
+        }
         Ok(path)
     }
 
@@ -371,6 +386,14 @@ impl ArtifactManager {
         while let Ok(Some(entry)) = read_dir.next_entry().await {
             let Ok(metadata) = entry.metadata().await else { continue };
             if !metadata.is_file() {
+                continue;
+            }
+            // A crashed download leaves a `.*.tmp` behind that can never
+            // become a valid entry — reclaim it on sight instead of letting
+            // it eat the cap (P3-070).
+            if entry.file_name().to_string_lossy().ends_with(".tmp")
+                && remove_if_present(&entry.path()).await.is_ok()
+            {
                 continue;
             }
             total = total.saturating_add(metadata.len());
@@ -510,8 +533,16 @@ async fn refresh_recency(path: &std::path::Path) {
                 .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
         }
     });
-    if let Err(error) = refresh.await.expect("recency refresh task must not panic") {
-        warn!(file = %path.display(), error = %error, "could not refresh testdata cache recency marker");
+    // A panicked refresh task must not take the judgement down: recency only
+    // steers LRU ordering (P3-069).
+    match refresh.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            warn!(file = %path.display(), %error, "could not refresh testdata cache recency marker");
+        }
+        Err(join_error) => {
+            warn!(file = %path.display(), %join_error, "testdata cache recency refresh task panicked");
+        }
     }
 }
 
@@ -556,7 +587,12 @@ mod tests {
 
         async fn get(&self, bucket: &str, key: &str) -> Result<Bytes, ArtifactError> {
             let object = (bucket.to_owned(), key.to_owned());
-            *self.reads.lock().expect("read count lock").entry(object.clone()).or_default() += 1;
+            *self
+                .reads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(object.clone())
+                .or_default() += 1;
             self.objects
                 .get(&object)
                 .cloned()

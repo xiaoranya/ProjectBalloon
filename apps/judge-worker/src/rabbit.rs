@@ -157,6 +157,9 @@ fn deadline_system_error(task: &JudgeTask, worker_id: &str, reason: &str) -> Jud
 /// sweeper then deleted the job directory of a judgement still being judged.
 #[derive(Clone, Default)]
 pub struct InFlightTasks {
+    /// The lock is recovered on poison (`unwrap_or_else(into_inner)`): a panic
+    /// while holding it must not cascade into losing every in-flight task
+    /// (P3-069); the critical sections keep the map internally consistent.
     entries: Arc<Mutex<HashMap<Uuid, InFlightEntry>>>,
 }
 
@@ -174,7 +177,7 @@ impl InFlightTasks {
 
     /// Registers a judgement until the returned guard is dropped.
     pub(crate) fn guard(&self, judgement_id: Uuid, deadline: Instant) -> InFlightGuard {
-        let mut entries = self.entries.lock().expect("in-flight task lock");
+        let mut entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         entries
             .entry(judgement_id)
             .and_modify(|entry| {
@@ -190,13 +193,18 @@ impl InFlightTasks {
     /// Snapshot of the registered judgement IDs.
     #[must_use]
     pub fn judgement_ids(&self) -> HashSet<Uuid> {
-        self.entries.lock().expect("in-flight task lock").keys().copied().collect()
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// Longest remaining deadline among registered judgements, if any.
     #[must_use]
     pub fn max_remaining_deadline(&self) -> Option<Duration> {
-        let entries = self.entries.lock().expect("in-flight task lock");
+        let entries = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         entries.values().map(|entry| entry.deadline.saturating_duration_since(now)).max()
     }
@@ -209,7 +217,8 @@ pub(crate) struct InFlightGuard {
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        let mut entries = self.registry.entries.lock().expect("in-flight task lock");
+        let mut entries =
+            self.registry.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(entry) = entries.get_mut(&self.judgement_id) else { return };
         entry.handlers = entry.handlers.saturating_sub(1);
         if entry.handlers == 0 {
