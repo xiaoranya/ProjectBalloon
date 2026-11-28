@@ -65,6 +65,15 @@ fn verify_blocking(password: &str, encoded: &str) -> Result<bool, PasswordError>
     Ok(matches)
 }
 
+/// Pre-computes the dummy hashes used for timing-equalized verification of
+/// unknown accounts, so the first login request neither pays the lazy
+/// initialization nor depends on its `expect` (P3-002). Called once at
+/// startup: a hashing failure there is a fail-fast configuration error.
+pub fn warm_up() {
+    let _ = dummy_argon_hash();
+    let _ = dummy_bcrypt_hash();
+}
+
 fn dummy_argon_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
     HASH.get_or_init(|| hash_blocking("project-balloon-dummy-password").expect("dummy hash"))

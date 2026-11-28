@@ -6,7 +6,16 @@ use super::*;
 
 impl AppConfig {
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(|name| env::var(name).ok())
+        // A non-UTF-8 value silently reading as "unset" would fall back to
+        // defaults with no trace; the operator gets an explicit error
+        // instead (P3-061).
+        Self::from_lookup(|name| match env::var(name) {
+            Ok(value) => Some(value),
+            Err(env::VarError::NotPresent) => None,
+            Err(env::VarError::NotUnicode(_)) => {
+                panic!("environment variable {name} is not valid UTF-8")
+            }
+        })
     }
 
     pub(super) fn from_lookup(
@@ -33,11 +42,20 @@ impl AppConfig {
             lookup("PROJECT_BALLOON_REDIS_OPERATION_TIMEOUT_MILLISECONDS")
                 .unwrap_or_else(|| DEFAULT_REDIS_OPERATION_TIMEOUT_MILLISECONDS.to_string()),
         )?;
-        let redis_pool_size = parse_positive(
+        let redis_pool_size: usize = parse_positive(
             "PROJECT_BALLOON_REDIS_POOL_SIZE",
             lookup("PROJECT_BALLOON_REDIS_POOL_SIZE")
                 .unwrap_or_else(|| DEFAULT_REDIS_POOL_SIZE.to_string()),
         )?;
+        // A huge pool multiplies Redis connections and pinned memory per
+        // instance; 64 is far above any sane working set (P3-058).
+        if redis_pool_size > 64 {
+            return Err(ConfigError::Invalid {
+                name: "PROJECT_BALLOON_REDIS_POOL_SIZE",
+                value: redis_pool_size.to_string(),
+                reason: "must be at most 64",
+            });
+        }
 
         let realtime_redis = parse_realtime_redis(&mut lookup)?;
         let object_storage = parse_object_storage(&mut lookup)?;

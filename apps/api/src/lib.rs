@@ -1,3 +1,8 @@
+/// Interpolates trusted fragments (compile-time `const` column lists, table
+/// names) into a SQL string and marks the result audited. Every `$arg` must
+/// be a `const`/literal owned by this codebase — never bind a runtime value
+/// through this macro: runtime inputs travel as bind parameters. A new call
+/// site must name the interpolated fragments in a comment (P3-056).
 macro_rules! safe_sql {
     ($($arg:tt)*) => {
         sqlx::AssertSqlSafe(format!($($arg)*))

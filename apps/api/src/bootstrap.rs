@@ -112,7 +112,7 @@ pub async fn bootstrap_super_admin(
         r#"
         INSERT INTO audit_logs
             (actor_user_id, action, target_type, target_id, request_ip, result)
-        VALUES (NULL, 'SUPER_ADMIN_BOOTSTRAPPED', 'USER', $1, NULL, 'SUCCESS')
+        VALUES (NULL, 'SUPER_ADMIN_BOOTSTRAPPED', 'user', $1, NULL, 'success')
         "#,
     )
     .bind(user_id.to_string())

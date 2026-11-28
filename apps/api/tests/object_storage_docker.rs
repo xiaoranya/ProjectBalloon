@@ -31,7 +31,7 @@ async fn rustfs_put_get_delete_round_trip() {
         ),
         bucket.clone(),
     );
-    storage.ensure_buckets().await.expect("integration bucket must be available");
+    storage.assert_buckets_ready().await.expect("integration bucket must be available");
 
     let key = format!("integration-tests/{}.txt", Uuid::new_v4());
     let expected = Bytes::from_static(b"project-balloon-rustfs-round-trip");

@@ -103,7 +103,15 @@ pub(super) async fn create_workstation_session(
     let payload = serde_json::to_string(record)
         .map_err(|error| AppError::internal("encode workstation session record", error))?;
     let user_id = record.user_id;
-    let binding_id = record.workstation_binding_id.expect("workstation record carries a binding");
+    // The workstation record always carries a binding when it was written; a
+    // missing one means corrupted state and must fail the write instead of
+    // panicking mid-request (P3-003).
+    let binding_id = record.workstation_binding_id.ok_or_else(|| {
+        AppError::internal_message(
+            "persist workstation session",
+            "workstation record is missing its binding id",
+        )
+    })?;
     let mut pipeline = redis::pipe();
     pipeline
         .set_ex(session_key(token_hash), payload, ttl_seconds)

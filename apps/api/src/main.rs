@@ -36,6 +36,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 async fn main() -> Result<()> {
     init_tracing();
     let config = load_config()?;
+    project_balloon_api::features::auth::password::warm_up();
     let database = connect_database(&config).await?;
     let redis = connect_redis(&config).await?;
     let object_storage = init_object_storage(&config).await?;
@@ -83,7 +84,10 @@ async fn main() -> Result<()> {
     let (signal_seen_tx, signal_seen_rx) = watch::channel(false);
     let shutdown_for_signal = shutdown.clone();
     let signal_watcher = tokio::spawn(async move {
-        shutdown_signal().await;
+        if let Err(error) = shutdown_signal().await {
+            tracing::error!(%error, "signal handler installation failed; exiting");
+            std::process::exit(1);
+        }
         let _ = shutdown_for_signal.send(true);
         let _ = signal_seen_tx.send(true);
     });
@@ -115,6 +119,9 @@ async fn main() -> Result<()> {
 
 fn load_config() -> Result<AppConfig> {
     let config = AppConfig::from_env().context("invalid API configuration")?;
+    // Timing-equalized verification needs its dummy hashes ready before the
+    // first request (P3-002).
+    project_balloon_api::features::auth::password::warm_up();
     if config.uses_development_csrf_secret {
         tracing::warn!(
             "using development CSRF secret; set PROJECT_BALLOON_CSRF_SECRET before deployment"
@@ -193,7 +200,10 @@ async fn init_object_storage(config: &AppConfig) -> Result<Option<ObjectStorageH
         None
     };
     if let Some(storage) = &object_storage {
-        storage.ensure_buckets().await.context("failed to ensure object-storage buckets")?;
+        storage
+            .assert_buckets_ready()
+            .await
+            .context("object-storage buckets are missing or unreachable")?;
         info!("object-storage buckets are ready");
     }
     Ok(object_storage)
@@ -720,38 +730,22 @@ fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).json().init();
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::error!(%error, "failed to install Ctrl-C signal handler");
-        }
-    };
+async fn shutdown_signal() -> Result<(), std::io::Error> {
+    // A process that cannot install its signal handlers would only ever stop
+    // via SIGKILL: no graceful drain, no checkpoint. That is a startup failure,
+    // not a runtime condition — exit instead of running ungracefully (P3-050).
+    tokio::signal::ctrl_c().await?;
 
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
-        let terminate = async {
-            match signal(SignalKind::terminate()) {
-                Ok(mut stream) => {
-                    let _signal = stream.recv().await;
-                }
-                Err(error) => {
-                    tracing::error!(%error, "failed to install SIGTERM signal handler");
-                }
-            }
-        };
-        tokio::select! {
-            () = ctrl_c => {}
-            () = terminate => {}
-        }
+        let mut terminate = signal(SignalKind::terminate())?;
+        terminate.recv().await;
     }
 
-    #[cfg(not(unix))]
-    {
-        ctrl_c.await;
-    }
     info!("API shutdown requested");
+    Ok(())
 }
 
 #[cfg(test)]
