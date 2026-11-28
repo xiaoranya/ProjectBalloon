@@ -88,13 +88,23 @@ fn is_daily_only_path(path: &str) -> bool {
             && (path.ends_with("/publication") || path.contains("/editorials/")))
 }
 
+/// The Swagger UI and its JSON document are development conveniences; a
+/// competition deployment must not advertise its API surface to the venue
+/// network (P3-051).
+fn is_api_docs_path(path: &str) -> bool {
+    path == "/api/docs" || path == "/api/openapi.json"
+}
+
 async fn enforce_deployment_mode(
     State(state): State<AppState>,
     request: Request<Body>,
     next: middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if state.deployment_mode().is_competition() && is_daily_only_path(request.uri().path()) {
+    let path = request.uri().path();
+    if state.deployment_mode().is_competition()
+        && (is_daily_only_path(path) || is_api_docs_path(path))
+    {
         return crate::error::AppError::not_found(
             "DAILY_FEATURE_DISABLED",
             "This feature is disabled in competition mode",
@@ -142,7 +152,7 @@ pub fn router(state: AppState, trusted_proxy_cidrs: Vec<IpNet>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::is_daily_only_path;
+    use super::{is_api_docs_path, is_daily_only_path};
 
     #[test]
     fn daily_only_paths_cover_the_daily_surface_and_nothing_else() {
@@ -173,5 +183,15 @@ mod tests {
         }
         // Prefix matching is the shipped behavior; pin it so refactors keep it.
         assert!(is_daily_only_path("/api/practice-offseason"));
+    }
+
+    #[test]
+    fn api_docs_are_exactly_the_swagger_surface() {
+        assert!(is_api_docs_path("/api/docs"));
+        assert!(is_api_docs_path("/api/openapi.json"));
+        // Near misses stay reachable: the docs are disabled verbatim only.
+        assert!(!is_api_docs_path("/api/doc"));
+        assert!(!is_api_docs_path("/api/openapi.jsonx"));
+        assert!(!is_api_docs_path("/api/docs/something"));
     }
 }

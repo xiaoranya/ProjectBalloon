@@ -82,7 +82,12 @@
                 ><ElInput v-model="templateForm.name" maxlength="120" /></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('字体')"
-                ><ElInput v-model="templateForm.fontFamily" maxlength="120" /></ElFormItem></ElCol
+                ><ElSelect v-model="templateForm.fontFamily"
+                  ><ElOption
+                    v-for="font in templateFonts"
+                    :key="font"
+                    :label="font"
+                    :value="font" /></ElSelect></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('背景色')"
                 ><ElColorPicker v-model="templateForm.backgroundColor" /></ElFormItem></ElCol
@@ -202,6 +207,16 @@ const form = reactive({
   template: 'DEFAULT' as 'DEFAULT' | 'CINEMATIC' | 'MINIMAL' | 'SPLIT' | 'CUSTOM',
   customTemplateId: null as number | null,
 });
+// 与后端 validate_template_request 同一白名单：字体值会直接渲染进大屏的
+// font-family，绝不能放开自由文本（P3-089）。
+const templateFonts = [
+  'Inter',
+  'system-ui',
+  'Georgia',
+  'Noto Serif SC',
+  'Songti SC',
+  'monospace',
+] as const;
 const templateForm = reactive({
   id: null as number | null,
   name: t('赛事主题'),
