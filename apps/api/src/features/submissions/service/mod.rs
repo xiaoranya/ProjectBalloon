@@ -480,7 +480,7 @@ impl SubmissionService {
         }
         // After the commit, as a hint only: a Redis blip must not turn an
         // accepted submission into a 500 (S1).
-        crate::features::realtime::outbox::publish_best_effort(
+        crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             contest_id,
             "SUBMISSION_STATUS_CHANGED",

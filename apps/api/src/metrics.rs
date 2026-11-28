@@ -17,6 +17,8 @@ struct MetricsSnapshot {
     realtime_failed: i64,
     judge_pending: i64,
     judge_failed: i64,
+    #[sqlx(skip)]
+    judge_publish_failures: u64,
     cleanup_pending: i64,
     cleanup_failed: i64,
     storage_missing_references: i64,
@@ -120,6 +122,8 @@ async fn collect_snapshot(
     .await?;
     snapshot.realtime_pending = realtime_pending;
     snapshot.realtime_failed = realtime_failed;
+    snapshot.judge_publish_failures = crate::features::judge_dispatch::JUDGE_PUBLISH_FAILURES
+        .load(std::sync::atomic::Ordering::Relaxed);
     Ok(snapshot)
 }
 
@@ -144,6 +148,11 @@ fn render(value: &MetricsSnapshot) -> String {
             "project_balloon_judge_outbox_failed",
             "Judge tasks waiting for retry",
             value.judge_failed,
+        ),
+        (
+            "project_balloon_judge_publish_failures_total",
+            "Judge task publications rejected or failed since process start",
+            i64::try_from(value.judge_publish_failures).unwrap_or(i64::MAX),
         ),
         (
             "project_balloon_object_cleanup_pending",
@@ -261,6 +270,7 @@ mod tests {
             realtime_failed: 0,
             judge_pending: 3,
             judge_failed: 1,
+            judge_publish_failures: 7,
             cleanup_pending: 4,
             cleanup_failed: 0,
             storage_missing_references: 2,
@@ -273,6 +283,7 @@ mod tests {
             practice_judging: 2,
             judging_stuck: 1,
         });
+        assert!(output.contains("project_balloon_judge_publish_failures_total 7\n"));
         assert!(output.contains("# TYPE project_balloon_judge_worker_capacity gauge"));
         assert!(output.contains("project_balloon_judge_worker_capacity 30\n"));
         assert!(output.contains("project_balloon_object_storage_missing_references 2\n"));

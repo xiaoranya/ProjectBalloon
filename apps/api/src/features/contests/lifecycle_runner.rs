@@ -326,7 +326,7 @@ async fn transition_due(
             audit_action,
             json!({"from":from,"to":to,"scheduledAt":scheduled_at}),
         )
-        .await?;
+        .await;
     }
     Ok(due.into_iter().map(|(contest_id, _)| contest_id).collect())
 }
@@ -370,7 +370,7 @@ async fn record_freezes(
             "CONTEST_AUTO_FROZEN",
             json!({"status":status,"scheduledAt":scheduled_at}),
         )
-        .await?;
+        .await;
     }
     Ok(due.into_iter().map(|(contest_id, _, _)| contest_id).collect())
 }
@@ -398,7 +398,9 @@ async fn lifecycle_event(
     contest_id: i64,
     event_type: &str,
     payload: serde_json::Value,
-) -> Result<(), AppError> {
+) {
+    // Best-effort: `enqueue_optional` logs and swallows Redis failures, so a
+    // blip can never abort this transition batch after its writes landed.
     crate::features::realtime::outbox::enqueue_optional(
         outbox.as_ref(),
         contest_id,
@@ -407,7 +409,7 @@ async fn lifecycle_event(
         None,
         payload,
     )
-    .await
+    .await;
 }
 
 #[cfg(test)]

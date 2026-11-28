@@ -161,7 +161,8 @@ pub(super) async fn publish_contest_event(
     payload: serde_json::Value,
 ) {
     for scope in ["PUBLIC", "STAFF"] {
-        if let Err(error) = crate::features::realtime::outbox::enqueue_optional(
+        // `enqueue_optional` is best-effort: failures are logged inside.
+        crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
             event_type,
@@ -169,16 +170,7 @@ pub(super) async fn publish_contest_event(
             None,
             payload.clone(),
         )
-        .await
-        {
-            tracing::warn!(
-                ?error,
-                %contest_id,
-                event_type,
-                scope,
-                "failed to enqueue a contest lifecycle event"
-            );
-        }
+        .await;
     }
 }
 

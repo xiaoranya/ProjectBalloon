@@ -157,10 +157,11 @@ impl BalloonService {
             }
         }
         audit_tx(&mut tx, actor.id, action, id, ip).await?;
-        event_tx(self.outbox.as_ref(), contest_id, id, action).await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit balloon transition", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
+        event_tx(self.outbox.as_ref(), contest_id, id, action).await;
         load(&self.database, id).await
     }
 
@@ -206,8 +207,9 @@ impl BalloonService {
             )
         })?;
         audit_tx(&mut tx, actor.id, "NOTE", id, ip).await?;
-        event_tx(self.outbox.as_ref(), contest_id, id, "NOTE").await?;
         tx.commit().await.map_err(|error| AppError::internal("commit balloon note", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
+        event_tx(self.outbox.as_ref(), contest_id, id, "NOTE").await;
         load(&self.database, id).await
     }
 
@@ -462,7 +464,9 @@ pub(crate) async fn generate_for_accepted(
     .bind(problem_id)
     .execute(&mut **tx)
     .await?;
-    let _ = crate::features::realtime::outbox::enqueue_optional(
+    // Best-effort refresh hint, same semantics as every other enqueue site:
+    // failures are logged inside `enqueue_optional`.
+    crate::features::realtime::outbox::enqueue_optional(
         outbox,
         contest_id,
         "BALLOON_TASK_CREATED",
@@ -562,7 +566,8 @@ async fn event_tx(
     contest_id: i64,
     id: i64,
     action: &str,
-) -> Result<(), AppError> {
+) {
+    // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
     crate::features::realtime::outbox::enqueue_optional(
         outbox,
         contest_id,

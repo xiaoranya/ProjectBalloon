@@ -121,7 +121,7 @@ impl TeamService {
                         "action": "CONTEST_TEAM_ASSIGNED"
                     }),
                 )
-                .await?;
+                .await;
             }
             created.push(BatchImportRowResponse {
                 index,
@@ -168,7 +168,7 @@ impl TeamService {
                 None,
                 serde_json::json!({"contestId": contest_id, "batchId": batch_id}),
             )
-            .await?;
+            .await;
         }
         transaction.commit().await.map_err(map_batch_import_error)?;
         Ok(response)

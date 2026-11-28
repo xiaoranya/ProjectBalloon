@@ -121,8 +121,8 @@ impl ClarificationService {
             .fetch_one(&mut *tx).await
             .map_err(|error| AppError::internal("insert clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_ASKED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED", false).await?;
         tx.commit().await.map_err(|error| AppError::internal("commit clarification ask", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED", false).await;
         load(&self.database, id).await
     }
 
@@ -251,6 +251,9 @@ impl ClarificationService {
             .bind(id).bind(command.reply).bind(command.visibility).bind(actor.id)
             .execute(&mut *tx).await.map_err(|error| AppError::internal("reply to clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_REPLIED", id, request_ip).await?;
+        tx.commit()
+            .await
+            .map_err(|error| AppError::internal("commit clarification reply", error))?;
         realtime(
             self.outbox.as_ref(),
             contest_id,
@@ -259,10 +262,7 @@ impl ClarificationService {
             "REPLIED",
             command.visibility == "PUBLIC",
         )
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| AppError::internal("commit clarification reply", error))?;
+        .await;
         load(&self.database, id).await
     }
 
@@ -289,10 +289,10 @@ impl ClarificationService {
             .bind(id).bind(actor.id).execute(&mut *tx).await
             .map_err(|error| AppError::internal("close clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_CLOSED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED", false).await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification close", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED", false).await;
         Ok(())
     }
 
@@ -373,11 +373,11 @@ impl ClarificationService {
             request_ip,
         )
         .await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED", false).await?;
-        public_event_tx(self.outbox.as_ref(), contest_id, announcement_id, "PUBLISHED").await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification conversion", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED", false).await;
+        public_event_tx(self.outbox.as_ref(), contest_id, announcement_id, "PUBLISHED").await;
         load_announcement(&self.database, announcement_id).await
     }
 }
@@ -498,7 +498,7 @@ async fn realtime(
     id: i64,
     action: &str,
     broadcast_public: bool,
-) -> Result<(), AppError> {
+) {
     // A PUBLIC event carries only the clarification id — the content stays
     // behind the team-authenticated list endpoint — but it lets every rostered
     // team's stream trigger the refresh that requirement 14 promises.
@@ -507,6 +507,7 @@ async fn realtime(
         scopes.push(("PUBLIC", None));
     }
     for (scope, recipient) in scopes {
+        // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
         crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
@@ -515,12 +516,8 @@ async fn realtime(
             recipient,
             json!({"clarificationId": id, "action": action}),
         )
-        .await
-        .map_err(|error| {
-            AppError::internal_message("enqueue clarification event", format!("{error:?}"))
-        })?;
+        .await;
     }
-    Ok(())
 }
 
 fn clarification_not_found() -> AppError {

@@ -165,8 +165,9 @@ impl PrintingService {
         .await
         .map_err(|error| AppError::internal("insert print request", error))?;
         audit(&mut tx, actor.id, "PRINTING_REQUESTED", id, ip).await?;
-        event(self.outbox.as_ref(), contest_id, team_id, id, "QUEUED").await?;
         tx.commit().await.map_err(|error| AppError::internal("commit print request", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
+        event(self.outbox.as_ref(), contest_id, team_id, id, "QUEUED").await;
         load(&self.database, id).await
     }
 
@@ -289,8 +290,9 @@ impl PrintingService {
             ip,
         )
         .await?;
-        event(self.outbox.as_ref(), contest_id, team_id, id, next).await?;
         tx.commit().await.map_err(|error| AppError::internal("commit print transition", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
+        event(self.outbox.as_ref(), contest_id, team_id, id, next).await;
         load(&self.database, id).await
     }
 
@@ -523,8 +525,9 @@ async fn event(
     team: i64,
     id: i64,
     action: &str,
-) -> Result<(), AppError> {
+) {
     for (scope, recipient) in [("STAFF", None), ("TEAM", Some(team))] {
+        // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
         crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest,
@@ -533,10 +536,8 @@ async fn event(
             recipient,
             json!({"printRequestId": id, "action": action}),
         )
-        .await
-        .map_err(|error| AppError::internal_message("enqueue print event", format!("{error:?}")))?;
+        .await;
     }
-    Ok(())
 }
 
 fn print_not_found() -> AppError {

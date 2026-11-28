@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -7,6 +8,11 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::features::judge_dispatch::error::JudgeDispatchError;
+
+/// Process-local count of judge task publications that the broker rejected or
+/// that failed outright. Reset on restart; scraped by `/metrics` as
+/// `project_balloon_judge_publish_failures_total`.
+pub(crate) static JUDGE_PUBLISH_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 #[async_trait]
 pub trait JudgeTaskPublisher: Send + Sync {
@@ -98,6 +104,18 @@ impl SubmissionOutboxDispatcher {
                     }
                 }
                 Err(publish_error) => {
+                    // The failure is persisted via `mark_failed` below, but it
+                    // must also be observable: without this warn the only trace
+                    // of a broker outage was a row silently flipped to FAILED.
+                    JUDGE_PUBLISH_FAILURES.fetch_add(1, Ordering::Relaxed);
+                    warn!(
+                        outbox_id = row.id,
+                        submission_id = row.submission_id,
+                        judgement_id = %row.judgement_id,
+                        attempts = row.attempts,
+                        %publish_error,
+                        "failed to publish judge task to the broker; scheduled for retry"
+                    );
                     if let Err(error) =
                         self.mark_failed(row.id, row.attempts, &publish_error.to_string()).await
                     {
@@ -202,7 +220,8 @@ impl SubmissionOutboxDispatcher {
     /// They are refresh hints: after the commit, best-effort, never fatal.
     async fn publish_events(&self, events: Vec<(i64, i64, serde_json::Value)>) {
         for (contest_id, team_id, payload) in events {
-            if let Err(error) = crate::features::realtime::outbox::enqueue_optional(
+            // Failures are logged inside `enqueue_optional`.
+            crate::features::realtime::outbox::enqueue_optional(
                 self.outbox.as_ref(),
                 contest_id,
                 "SUBMISSION_STATUS_CHANGED",
@@ -210,10 +229,7 @@ impl SubmissionOutboxDispatcher {
                 Some(team_id),
                 payload,
             )
-            .await
-            {
-                warn!(?error, contest_id, "failed to enqueue the submission status event");
-            }
+            .await;
         }
     }
 
