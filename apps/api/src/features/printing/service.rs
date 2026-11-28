@@ -193,7 +193,16 @@ impl PrintingService {
         status: Option<String>,
         actor: &AuthUser,
     ) -> Result<Vec<PrintRequestResponse>, AppError> {
-        require_operator(actor)?;
+        // Global print operators serve every contest; contest managers only
+        // their assigned ones — the contests policy layer decides (S5).
+        crate::features::contests::policy::require_contest_manage_or_operator_pool(
+            &self.database,
+            contest_id,
+            actor,
+            crate::features::auth::permissions::PRINTING_MANAGE,
+            print_not_found,
+        )
+        .await?;
         sqlx::query_as::<_, PrintRequestResponse>(safe_sql!("{PRINT_REQUEST_SQL} WHERE request.contest_id = $1 AND ($2::text IS NULL OR request.status = $2) ORDER BY request.created_at DESC LIMIT 1000"))
             .bind(contest_id).bind(status.as_deref()).fetch_all(&self.database).await
             .map_err(|error| AppError::internal("list print queue", error))
@@ -207,7 +216,6 @@ impl PrintingService {
         ip: IpAddr,
         reason: Option<String>,
     ) -> Result<PrintRequestResponse, AppError> {
-        require_operator(actor)?;
         let mut tx = self
             .database
             .begin()
@@ -230,6 +238,16 @@ impl PrintingService {
             .await
             .map_err(|error| AppError::internal("lock print request", error))?
             .ok_or_else(print_not_found)?;
+        // Scope first, state second: an unauthorised caller learns nothing
+        // about the request (S5 policy layer).
+        crate::features::contests::policy::require_contest_manage_or_operator(
+            &mut tx,
+            contest_id,
+            actor,
+            crate::features::auth::permissions::PRINTING_MANAGE,
+            print_not_found,
+        )
+        .await?;
         // A live delivery lease means a worker is mid-flight to CUPS. Clearing
         // the lease (RETRY) or cancelling underneath it let the same PDF reach
         // the printer twice, which is not something an operator can take back.
@@ -302,28 +320,47 @@ impl PrintingService {
         actor: &AuthUser,
         storage: &ObjectStorageHandle,
     ) -> Result<Bytes, AppError> {
-        let (team_id, bucket, key) = sqlx::query_as::<_, (i64, Option<String>, Option<String>)>(
-            "SELECT request.team_id, request.pdf_bucket, request.pdf_object_key FROM print_requests request JOIN contests contest ON contest.id = request.contest_id AND contest.deleted_at IS NULL WHERE request.id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.database)
-        .await
-        .map_err(|error| AppError::internal("load print PDF metadata", error))?
-        .ok_or_else(print_not_found)?;
-        if !actor.is_super_admin()
-            && !actor.has_permission(crate::features::auth::permissions::PRINTING_MANAGE)
-        {
+        let (contest_id, team_id, bucket, key) =
+            sqlx::query_as::<_, (i64, i64, Option<String>, Option<String>)>(
+                "SELECT request.contest_id, request.team_id, request.pdf_bucket, request.pdf_object_key FROM print_requests request JOIN contests contest ON contest.id = request.contest_id AND contest.deleted_at IS NULL WHERE request.id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&self.database)
+            .await
+            .map_err(|error| AppError::internal("load print PDF metadata", error))?
+            .ok_or_else(print_not_found)?;
+        // Teams read their own rostered requests (list_mine semantics); staff
+        // go through the contest policy layer — global print operators and
+        // assigned contest managers (S5).
+        if actor.user_type == UserType::Team {
             let own = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM team_accounts WHERE user_id = $1 AND team_id = $2)",
+                r#"
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM team_accounts account
+                    JOIN contest_teams roster ON roster.team_id = account.team_id
+                    WHERE account.user_id = $1 AND account.team_id = $2 AND roster.contest_id = $3
+                )
+                "#,
             )
             .bind(actor.id)
             .bind(team_id)
+            .bind(contest_id)
             .fetch_one(&self.database)
             .await
             .map_err(|error| AppError::internal("check print PDF owner", error))?;
             if !own {
                 return Err(print_not_found());
             }
+        } else {
+            crate::features::contests::policy::require_contest_manage_or_operator_pool(
+                &self.database,
+                contest_id,
+                actor,
+                crate::features::auth::permissions::PRINTING_MANAGE,
+                print_not_found,
+            )
+            .await?;
         }
         let bucket = bucket.ok_or_else(|| {
             AppError::conflict("PRINTING_PDF_NOT_READY", "Print PDF is not ready")
@@ -479,19 +516,6 @@ async fn render_pdf(content: &str) -> Result<Bytes, AppError> {
     Ok(Bytes::from(output.stdout))
 }
 
-fn require_operator(actor: &AuthUser) -> Result<(), AppError> {
-    if actor.is_super_admin()
-        || actor.has_permission(crate::features::auth::permissions::PRINTING_MANAGE)
-    {
-        Ok(())
-    } else {
-        Err(AppError::forbidden(
-            "PRINTING_PERMISSION_REQUIRED",
-            "Printing management permission is required",
-        ))
-    }
-}
-
 fn sanitize_reason(reason: Option<String>) -> Result<String, AppError> {
     let reason = reason
         .unwrap_or_default()
@@ -555,23 +579,319 @@ pub(super) fn storage(state: &AppState) -> Result<&ObjectStorageHandle, AppError
 
 #[cfg(test)]
 mod tests {
-    use super::require_operator;
-    use crate::features::auth::model::{UserType, user_for_test};
-    use crate::features::auth::permissions;
+    use std::sync::Arc;
 
-    #[test]
-    fn printing_gate_accepts_super_admins_and_printing_managers() {
-        assert!(require_operator(&user_for_test(UserType::SuperAdmin, &[])).is_ok());
-        assert!(
-            require_operator(&user_for_test(UserType::Staff, &[permissions::PRINTING_MANAGE]))
-                .is_ok()
-        );
+    use sqlx::PgPool;
+
+    use bytes::Bytes;
+
+    use crate::features::auth::model::{AuthUser, UserType};
+    use crate::features::auth::permissions;
+    use crate::features::printing::service::PrintingService;
+    use crate::object_storage::{ObjectStorage, ObjectStorageError, ObjectStorageHandle};
+
+    /// A storage backend the code under test must never reach: the scope gate
+    /// sits before every object access, so a panic here means the gate leaked.
+    struct UnreachableStorage;
+
+    #[async_trait::async_trait]
+    impl ObjectStorage for UnreachableStorage {
+        async fn check_bucket(&self, _bucket: &str) -> Result<(), ObjectStorageError> {
+            unreachable!("pdf scope gate must short-circuit before storage access")
+        }
+        async fn put(
+            &self,
+            _bucket: &str,
+            _key: &str,
+            _content_type: Option<&str>,
+            _content: Bytes,
+        ) -> Result<(), ObjectStorageError> {
+            unreachable!("pdf scope gate must short-circuit before storage access")
+        }
+        async fn get(&self, _bucket: &str, _key: &str) -> Result<Bytes, ObjectStorageError> {
+            unreachable!("pdf scope gate must short-circuit before storage access")
+        }
+        async fn delete(&self, _bucket: &str, _key: &str) -> Result<(), ObjectStorageError> {
+            unreachable!("pdf scope gate must short-circuit before storage access")
+        }
     }
 
-    #[test]
-    fn printing_gate_rejects_operators_without_the_permission() {
-        let error = require_operator(&user_for_test(UserType::Staff, &[]))
-            .expect_err("missing permission must be rejected");
-        assert_eq!(error.code(), "PRINTING_PERMISSION_REQUIRED");
+    fn storage_handle() -> ObjectStorageHandle {
+        ObjectStorageHandle::new(Arc::new(UnreachableStorage), "prints".to_owned())
+    }
+
+    fn staff(id: i64, username: &str, perms: &[&str]) -> AuthUser {
+        AuthUser {
+            id,
+            username: username.to_owned(),
+            display_name: username.to_owned(),
+            user_type: UserType::Staff,
+            permissions: perms.iter().map(|permission| (*permission).to_owned()).collect(),
+            password_reset_required: false,
+        }
+    }
+
+    fn team(id: i64, username: &str) -> AuthUser {
+        AuthUser {
+            id,
+            username: username.to_owned(),
+            display_name: username.to_owned(),
+            user_type: UserType::Team,
+            permissions: Vec::new(),
+            password_reset_required: false,
+        }
+    }
+
+    /// Seeds a contest rostered by one team with one queued print request
+    /// (document rendered) and one pending request (no document yet), plus an
+    /// assigned contest manager. Returns the ids in fixture order:
+    /// `(contest_id, queued_request_id, pending_request_id, team_user_id,
+    /// other_team_user_id, assigned_manager_id, outsider_id)`.
+    #[allow(clippy::too_many_arguments)]
+    async fn seed_queue(pool: &PgPool) -> (i64, i64, i64, i64, i64, i64, i64) {
+        let contest_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO contests(name,status,visibility) VALUES('print policy contest','RUNNING','PRIVATE') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert contest");
+        let team_user_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('print-team','hash','Print Team','TEAM') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert team user");
+        let other_user_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('print-other','hash','Print Other','TEAM') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert other team user");
+        let manager_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('print-manager','hash','Print Manager','STAFF') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert assigned manager");
+        let outsider_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO users(username,password_hash,display_name,user_type) VALUES('print-outsider','hash','Print Outsider','STAFF') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert outsider");
+        let team_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO teams(name) VALUES('Print Team') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert team");
+        let other_team_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO teams(name) VALUES('Print Other') RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("insert other team");
+        for (user_id, linked_team_id) in [(team_user_id, team_id), (other_user_id, other_team_id)] {
+            sqlx::query("INSERT INTO team_accounts(user_id,team_id) VALUES($1,$2)")
+                .bind(user_id)
+                .bind(linked_team_id)
+                .execute(pool)
+                .await
+                .expect("link team account");
+        }
+        for linked_team_id in [team_id, other_team_id] {
+            sqlx::query(
+                "INSERT INTO contest_teams(contest_id,team_id,participation_type) VALUES($1,$2,'OFFICIAL')",
+            )
+            .bind(contest_id)
+            .bind(linked_team_id)
+            .execute(pool)
+            .await
+            .expect("roster team");
+        }
+        sqlx::query("INSERT INTO contest_management_assignments(user_id,contest_id) VALUES($1,$2)")
+            .bind(manager_id)
+            .bind(contest_id)
+            .execute(pool)
+            .await
+            .expect("assign manager");
+        // A queued request whose document already rendered: the pdf_shape
+        // constraint demands pdf_object_key/pdf_bucket for any non-REQUESTED
+        // status, mirroring the real persist() flow.
+        let queued_request_id = sqlx::query_scalar::<_, i64>(
+            r#"
+            INSERT INTO print_requests
+                (contest_id, team_id, team_name, content, content_hash, page_count, status,
+                 pdf_object_key, pdf_bucket, requested_by, request_ip)
+            VALUES ($1, $2, 'Print Team', 'hello',
+                    'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3a94a8fe5ccb19ba61c4c0873', 1,
+                    'QUEUED', 'prints/policy/queued.pdf', 'prints', $3, '127.0.0.1')
+            RETURNING id
+            "#,
+        )
+        .bind(contest_id)
+        .bind(team_id)
+        .bind(team_user_id)
+        .fetch_one(pool)
+        .await
+        .expect("insert queued print request");
+        // A still-pending request with no document yet: authorized callers
+        // reach PRINTING_PDF_NOT_READY without touching object storage.
+        let pending_request_id = sqlx::query_scalar::<_, i64>(
+            r#"
+            INSERT INTO print_requests
+                (contest_id, team_id, team_name, content, content_hash, page_count, status,
+                 requested_by, request_ip)
+            VALUES ($1, $2, 'Print Team', 'hello',
+                    'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3a94a8fe5ccb19ba61c4c0873', 1,
+                    'REQUESTED', $3, '127.0.0.1')
+            RETURNING id
+            "#,
+        )
+        .bind(contest_id)
+        .bind(team_id)
+        .bind(team_user_id)
+        .fetch_one(pool)
+        .await
+        .expect("insert pending print request");
+        (
+            contest_id,
+            queued_request_id,
+            pending_request_id,
+            team_user_id,
+            other_user_id,
+            manager_id,
+            outsider_id,
+        )
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+    async fn print_management_scope_follows_contest_policy(pool: PgPool) {
+        let (
+            contest_id,
+            queued_request_id,
+            pending_request_id,
+            team_user_id,
+            other_user_id,
+            manager_id,
+            outsider_id,
+        ) = seed_queue(&pool).await;
+        let service = PrintingService::new(pool.clone());
+        let operator = staff(1, "print-operator", &[permissions::PRINTING_MANAGE]);
+        let assigned_manager = staff(manager_id, "print-manager", &[permissions::CONTEST_MANAGE]);
+        let unassigned_manager =
+            staff(outsider_id, "print-outsider", &[permissions::CONTEST_MANAGE]);
+        let plain_staff = staff(outsider_id, "print-outsider", &[]);
+        let super_admin =
+            AuthUser { user_type: UserType::SuperAdmin, ..staff(1, "print-root", &[]) };
+
+        // list_all: global operator and assigned manager see the queue;
+        // unassigned managers and plain staff get the feature 404.
+        assert_eq!(
+            service.list_all(contest_id, None, &operator).await.expect("operator list").len(),
+            2
+        );
+        assert_eq!(
+            service
+                .list_all(contest_id, None, &assigned_manager)
+                .await
+                .expect("assigned manager list")
+                .len(),
+            2
+        );
+        assert_eq!(
+            service
+                .list_all(contest_id, None, &unassigned_manager)
+                .await
+                .expect_err("unassigned manager list")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
+        assert_eq!(
+            service
+                .list_all(contest_id, None, &plain_staff)
+                .await
+                .expect_err("plain staff list")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
+        assert_eq!(
+            service.list_all(contest_id, None, &super_admin).await.expect("super admin list").len(),
+            2
+        );
+
+        // transition: the assigned manager may cancel; the unassigned one 404s.
+        let cancelled = service
+            .transition(
+                queued_request_id,
+                "CANCEL",
+                &assigned_manager,
+                std::net::IpAddr::from([127, 0, 0, 1]),
+                None,
+            )
+            .await
+            .expect("assigned manager cancels");
+        assert_eq!(cancelled.status, "CANCELLED");
+        assert_eq!(
+            service
+                .transition(
+                    queued_request_id,
+                    "RETRY",
+                    &unassigned_manager,
+                    std::net::IpAddr::from([127, 0, 0, 1]),
+                    None
+                )
+                .await
+                .expect_err("unassigned manager transition")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
+
+        // pdf: team owner and operators pass the scope gate (bucket readiness
+        // is the next check), other teams and unassigned staff 404 — the
+        // storage stub proves the gate short-circuits before any object access,
+        // even when the request already carries a rendered document.
+        let storage = storage_handle();
+        assert_eq!(
+            service
+                .pdf(pending_request_id, &team(team_user_id, "print-team"), &storage)
+                .await
+                .expect_err("owner pdf without a rendered document")
+                .code(),
+            "PRINTING_PDF_NOT_READY"
+        );
+        assert_eq!(
+            service
+                .pdf(pending_request_id, &team(other_user_id, "print-other"), &storage)
+                .await
+                .expect_err("other team pdf")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
+        assert_eq!(
+            service
+                .pdf(pending_request_id, &operator, &storage)
+                .await
+                .expect_err("operator pdf without a rendered document")
+                .code(),
+            "PRINTING_PDF_NOT_READY"
+        );
+        assert_eq!(
+            service
+                .pdf(pending_request_id, &unassigned_manager, &storage)
+                .await
+                .expect_err("unassigned manager pdf")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
+        assert_eq!(
+            service
+                .pdf(queued_request_id, &unassigned_manager, &storage)
+                .await
+                .expect_err("unassigned manager pdf of a rendered request")
+                .code(),
+            "PRINT_REQUEST_NOT_FOUND"
+        );
     }
 }

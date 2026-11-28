@@ -223,6 +223,31 @@ impl ClarificationService {
         actor: &AuthUser,
     ) -> Result<ClarificationResponse, AppError> {
         let row = load(&self.database, id).await?;
+        // The asking team reads its own clarification — same visibility as
+        // `list_mine` (owner on the contest roster), so the single read does
+        // not 404 where the list returns the same row.
+        if actor.user_type == UserType::Team {
+            let own = sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM team_accounts account
+                    JOIN contest_teams roster ON roster.team_id = account.team_id
+                    WHERE account.user_id = $1 AND account.team_id = $2 AND roster.contest_id = $3
+                )
+                "#,
+            )
+            .bind(actor.id)
+            .bind(row.team_id)
+            .bind(row.contest_id)
+            .fetch_one(&self.database)
+            .await
+            .map_err(|error| AppError::internal("check clarification ownership", error))?;
+            if own {
+                return Ok(row);
+            }
+            return Err(clarification_not_found());
+        }
         require_staff_access_pool(&self.database, row.contest_id, actor).await?;
         Ok(row)
     }
@@ -468,14 +493,14 @@ async fn require_staff_access(
     if actor.has_permission(crate::features::auth::permissions::CLARIFICATION_MANAGE) {
         return Ok(());
     }
-    if !actor.has_permission(crate::features::auth::permissions::CONTEST_MANAGE) {
-        return Err(clarification_not_found());
-    }
-    let assigned = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM contest_management_assignments WHERE contest_id = $1 AND user_id = $2)",
-    ).bind(contest_id).bind(actor.id).fetch_one(&mut **tx).await
-        .map_err(|error| AppError::internal("check clarification staff scope", error))?;
-    if assigned { Ok(()) } else { Err(clarification_not_found()) }
+    // Contest managers keep their per-contest assignment scope (S5 policy layer).
+    crate::features::contests::policy::require_contest_manage(
+        tx,
+        contest_id,
+        actor,
+        clarification_not_found,
+    )
+    .await
 }
 
 async fn audit(

@@ -240,3 +240,152 @@ async fn private_workflow_is_rate_limited_scoped_and_transactional(pool: PgPool)
     .expect("load converted link");
     assert_eq!(linked, Some(announcement.id));
 }
+
+/// P3-032: the single read must not 404 where `list_mine` returns the same
+/// row — the asking team reads its own clarification, while other rostered
+/// teams and unassigned staff stay excluded (S5 policy layer).
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn single_clarification_read_is_scoped_like_list_mine(pool: PgPool) {
+    let admin_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-root', 'test-hash', 'Clar Get Root', 'SUPER_ADMIN') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert administrator");
+    let judge_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-judge', 'test-hash', 'Clar Get Judge', 'STAFF') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert judge operator");
+    let manager_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-manager', 'test-hash', 'Clar Get Manager', 'STAFF') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert contest manager");
+    let outsider_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-outsider', 'test-hash', 'Clar Get Outsider', 'STAFF') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert outsider manager");
+    let team_user_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-team', 'test-hash', 'Clar Get Team', 'TEAM') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert team user");
+    let other_user_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('clar-get-other', 'test-hash', 'Clar Get Other', 'TEAM') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert other team user");
+    let team_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO teams (name) VALUES ('Clar Get Team') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert team");
+    let other_team_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO teams (name) VALUES ('Clar Get Other') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert other team");
+    for (user_id, linked_team_id) in [(team_user_id, team_id), (other_user_id, other_team_id)] {
+        sqlx::query("INSERT INTO team_accounts (user_id, team_id) VALUES ($1, $2)")
+            .bind(user_id)
+            .bind(linked_team_id)
+            .execute(&pool)
+            .await
+            .expect("link team account");
+    }
+    let contest_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO contests (name, status, visibility, start_at, end_at)
+        VALUES ('Clar Get Contest', 'RUNNING', 'PRIVATE',
+                now() - interval '1 hour', now() + interval '1 hour') RETURNING id
+    "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert contest");
+    for linked_team_id in [team_id, other_team_id] {
+        sqlx::query(
+            "INSERT INTO contest_teams (contest_id, team_id, participation_type) VALUES ($1, $2, 'OFFICIAL')",
+        )
+        .bind(contest_id)
+        .bind(linked_team_id)
+        .execute(&pool)
+        .await
+        .expect("roster team");
+    }
+    sqlx::query("INSERT INTO contest_management_assignments (user_id, contest_id) VALUES ($1, $2)")
+        .bind(manager_id)
+        .bind(contest_id)
+        .execute(&pool)
+        .await
+        .expect("assign contest manager");
+    let clarification_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO clarifications
+            (contest_id, team_id, team_name, scope, question, status, asked_by)
+        VALUES ($1, $2, 'Clar Get Team', 'GENERAL', 'Is input sorted?', 'PENDING', $3)
+        RETURNING id
+        "#,
+    )
+    .bind(contest_id)
+    .bind(team_id)
+    .bind(team_user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert clarification");
+
+    let user = |id: i64, username: &str, user_type: UserType, permissions: &[&str]| AuthUser {
+        id,
+        username: username.to_owned(),
+        display_name: username.to_owned(),
+        user_type,
+        permissions: permissions.iter().map(|permission| (*permission).to_owned()).collect(),
+        password_reset_required: false,
+    };
+    let asking_team = user(team_user_id, "clar-get-team", UserType::Team, &[]);
+    let other_team = user(other_user_id, "clar-get-other", UserType::Team, &[]);
+    let admin = user(admin_id, "clar-get-root", UserType::SuperAdmin, &[]);
+    let judge = user(judge_id, "clar-get-judge", UserType::Staff, &["CLARIFICATION_MANAGE"]);
+    let manager = user(manager_id, "clar-get-manager", UserType::Staff, &["CONTEST_MANAGE"]);
+    let outsider = user(outsider_id, "clar-get-outsider", UserType::Staff, &["CONTEST_MANAGE"]);
+
+    let service = ClarificationService::new(pool.clone());
+    assert_eq!(
+        service.get(clarification_id, &asking_team).await.expect("asking team read").id,
+        clarification_id
+    );
+    assert_eq!(
+        service.get(clarification_id, &admin).await.expect("super admin read").id,
+        clarification_id
+    );
+    assert_eq!(
+        service.get(clarification_id, &judge).await.expect("judge operator read").id,
+        clarification_id
+    );
+    assert_eq!(
+        service.get(clarification_id, &manager).await.expect("assigned manager read").id,
+        clarification_id
+    );
+    for (actor, label) in
+        [(&other_team, "other rostered team"), (&outsider, "unassigned contest manager")]
+    {
+        assert_eq!(
+            service.get(clarification_id, actor).await.expect_err(label).code(),
+            "CLARIFICATION_NOT_FOUND"
+        );
+    }
+    assert_eq!(
+        service.get(clarification_id + 10_000, &asking_team).await.expect_err("missing id").code(),
+        "CLARIFICATION_NOT_FOUND"
+    );
+}
