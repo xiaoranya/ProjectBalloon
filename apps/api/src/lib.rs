@@ -43,6 +43,9 @@ async fn request_tracing(
     let request_id = uuid::Uuid::new_v4();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    // Load balancers poll these every few seconds; the completion line drops
+    // to debug for them so one idle deployment does not drown the log (P3-062).
+    let readiness_probe = path == "/livez" || path == "/api/health";
     let span = tracing::info_span!(
         "http_request",
         request_id = %request_id,
@@ -50,13 +53,20 @@ async fn request_tracing(
         path = %path,
     );
     let start = std::time::Instant::now();
-    let response = next.run(request).instrument(span).await;
-    tracing::info!(
-        status = response.status().as_u16(),
-        latency_ms = start.elapsed().as_millis() as u64,
-        "request completed"
-    );
-    response
+    // The completion line is logged inside the instrumented future so it
+    // carries the span's request_id/method/path fields (P3-062).
+    async {
+        let response = next.run(request).await;
+        let fields = (response.status().as_u16(), start.elapsed().as_millis() as u64);
+        if readiness_probe {
+            tracing::debug!(status = fields.0, latency_ms = fields.1, "request completed");
+        } else {
+            tracing::info!(status = fields.0, latency_ms = fields.1, "request completed");
+        }
+        response
+    }
+    .instrument(span)
+    .await
 }
 
 async fn apply_forwarded_client_ip(
@@ -78,12 +88,20 @@ async fn apply_forwarded_client_ip(
 }
 
 fn is_daily_only_path(path: &str) -> bool {
+    // Prefixes match on segment boundaries: a naive `starts_with` would also
+    // swallow sibling routes such as `/api/practice-offseason` (P3-063).
+    const DAILY_PREFIXES: [&str; 5] = [
+        "/api/public/problem-bank",
+        "/api/practice",
+        "/api/training",
+        "/api/admin/practice",
+        "/api/admin/training",
+    ];
+    let has_prefix = |prefix: &str| {
+        path == prefix || (path.starts_with(prefix) && path.as_bytes()[prefix.len()] == b'/')
+    };
     path == "/api/auth/register"
-        || path.starts_with("/api/public/problem-bank")
-        || path.starts_with("/api/practice")
-        || path.starts_with("/api/training")
-        || path.starts_with("/api/admin/practice")
-        || path.starts_with("/api/admin/training")
+        || DAILY_PREFIXES.iter().any(|prefix| has_prefix(prefix))
         || (path.starts_with("/api/admin/problems/")
             && (path.ends_with("/publication") || path.contains("/editorials/")))
 }
@@ -178,11 +196,15 @@ mod tests {
             "/api/admin/problems",
             "/api/admin/problems/7",
             "/api/admin/contests/7/publication",
+            // Sibling routes sharing a prefix stay reachable (P3-063).
+            "/api/practice-offseason",
+            "/api/training-plans",
         ] {
             assert!(!is_daily_only_path(path), "{path} must stay available in competition mode");
         }
-        // Prefix matching is the shipped behavior; pin it so refactors keep it.
-        assert!(is_daily_only_path("/api/practice-offseason"));
+        for path in ["/api/training", "/api/admin/training/plans/7/sets"] {
+            assert!(is_daily_only_path(path), "{path} must remain daily-only");
+        }
     }
 
     #[test]

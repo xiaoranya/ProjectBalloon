@@ -171,9 +171,11 @@ fn parse_deployment(
                 });
             }
             Some(value) if value.chars().any(char::is_control) => {
+                // The secret must not survive into the startup error line
+                // (ConfigError renders `value` verbatim) — redact it (P3-068).
                 return Err(ConfigError::Invalid {
                     name: "PROJECT_BALLOON_METRICS_TOKEN",
-                    value,
+                    value: "<redacted>".to_owned(),
                     reason: "must not contain control characters",
                 });
             }
@@ -801,10 +803,15 @@ fn parse_positive<T>(name: &'static str, value: String) -> Result<T, ConfigError
 where
     T: std::str::FromStr + PartialOrd + From<u8>,
 {
-    let parsed = value.parse().map_err(|_| ConfigError::Invalid {
-        name,
-        value: value.clone(),
-        reason: "expected a positive integer",
+    let parsed = value.parse().map_err(|_| {
+        // A huge number fails the parse too, but "expected a positive integer"
+        // would send the operator chasing a syntax problem that is not there.
+        let reason = if value.parse::<u128>().is_ok() {
+            "exceeds the allowed range for this setting"
+        } else {
+            "expected a positive integer"
+        };
+        ConfigError::Invalid { name, value: value.clone(), reason }
     })?;
     if parsed <= T::from(0) {
         return Err(ConfigError::Invalid { name, value, reason: "must be greater than zero" });

@@ -89,7 +89,7 @@ impl PrintingService {
             )
             .await;
         }
-        persisted
+        persisted.map(team_view)
     }
 
     // Persistence inputs mirror the print request and its audit fields.
@@ -184,6 +184,7 @@ impl PrintingService {
         }
         sqlx::query_as::<_, PrintRequestResponse>(safe_sql!("{PRINT_REQUEST_SQL} JOIN team_accounts account ON account.team_id = request.team_id WHERE request.contest_id = $1 AND account.user_id = $2 ORDER BY request.created_at DESC LIMIT 100"))
             .bind(contest_id).bind(actor.id).fetch_all(&self.database).await
+            .map(|rows| rows.into_iter().map(team_view).collect())
             .map_err(|error| AppError::internal("list team print requests", error))
     }
 
@@ -568,6 +569,20 @@ fn print_not_found() -> AppError {
     AppError::not_found("PRINT_REQUEST_NOT_FOUND", "Print request was not found")
 }
 
+/// Team-facing projection of a print request (P3-030): the CUPS job id,
+/// printer id, and CUPS-derived failure text never leave the operations
+/// surface — the sanitized delivery errors can name intranet hosts. A
+/// `REJECTED` request keeps its failure reason, because that text is written
+/// by the rejecting operator specifically for the team to read.
+fn team_view(mut row: PrintRequestResponse) -> PrintRequestResponse {
+    row.cups_job_id = None;
+    row.printer_id = None;
+    if row.status != "REJECTED" {
+        row.failed_reason = None;
+    }
+    row
+}
+
 pub(super) fn storage(state: &AppState) -> Result<&ObjectStorageHandle, AppError> {
     state.object_storage().ok_or_else(|| {
         AppError::service_unavailable(
@@ -892,6 +907,50 @@ mod tests {
                 .expect_err("unassigned manager pdf of a rendered request")
                 .code(),
             "PRINT_REQUEST_NOT_FOUND"
+        );
+    }
+}
+
+#[cfg(test)]
+mod team_view_tests {
+    use crate::features::printing::service::team_view;
+
+    fn request(status: &str) -> crate::features::printing::model::PrintRequestResponse {
+        use time::OffsetDateTime;
+        crate::features::printing::model::PrintRequestResponse {
+            id: 7,
+            contest_id: 1,
+            team_id: 2,
+            team_name: Some("Team".into()),
+            seat_no: Some("A-1".into()),
+            content_hash: "hash".into(),
+            page_count: 1,
+            status: status.into(),
+            printer_id: Some("xcpc-01".into()),
+            cups_job_id: Some("cups-42".into()),
+            requested_by_user_id: 3,
+            operator_user_id: Some(4),
+            completed_at: None,
+            failed_reason: Some("cups: connection to 10.0.0.9:631 refused".into()),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            version: 1,
+        }
+    }
+
+    #[test]
+    fn team_view_strips_cups_internals_but_keeps_operator_rejections() {
+        let failed = team_view(request("FAILED"));
+        assert_eq!(failed.cups_job_id, None);
+        assert_eq!(failed.printer_id, None);
+        assert_eq!(failed.failed_reason, None, "CUPS-derived text stays staff-only");
+
+        let rejected = team_view(request("REJECTED"));
+        assert_eq!(rejected.cups_job_id, None);
+        assert_eq!(rejected.printer_id, None);
+        assert!(
+            rejected.failed_reason.is_some(),
+            "an operator-authored rejection reason is team-facing"
         );
     }
 }
