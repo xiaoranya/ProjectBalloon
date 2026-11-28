@@ -327,8 +327,15 @@ pub struct ContestResponse {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct LifecycleTransitionRequest {
     pub to: ContestStatus,
+    /// Required when reopening an ended contest (`ENDED -> RUNNING`): the
+    /// corrected end time, applied in the same statement as the status change
+    /// so the lifecycle runner cannot immediately re-end the contest. Ignored
+    /// for every other transition.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub end_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

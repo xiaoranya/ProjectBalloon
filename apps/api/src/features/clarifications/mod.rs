@@ -11,6 +11,7 @@ pub fn routes() -> axum::Router<crate::state::AppState> {
     axum::Router::new()
         .route("/api/contests/{contest_id}/clarifications", axum::routing::post(ask))
         .route("/api/contests/{contest_id}/clarifications/mine", axum::routing::get(list_mine))
+        .route("/api/contests/{contest_id}/clarifications/public", axum::routing::get(list_public))
         .route("/api/contests/{contest_id}/clarifications/all", axum::routing::get(list_all))
         .route("/api/clarifications/{id}", axum::routing::get(get))
         .route("/api/clarifications/{id}/reply", axum::routing::post(reply))

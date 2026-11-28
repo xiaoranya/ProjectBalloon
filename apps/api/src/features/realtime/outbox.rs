@@ -332,7 +332,7 @@ impl RealtimeOutbox {
     pub async fn load_replay(
         &self,
         contest_id: i64,
-        scope: RealtimeScope,
+        scopes: &[RealtimeScope],
         team_id: Option<i64>,
         last_event_id: Uuid,
     ) -> Result<Vec<RealtimeEvent>, AppError> {
@@ -380,7 +380,15 @@ impl RealtimeOutbox {
                 if entry.event_id == last_event_id {
                     continue;
                 }
-                if entry.scope != scope.as_str() || entry.team_id != team_id {
+                // A TEAM stream also replays PUBLIC events: broadcast replies
+                // reach every rostered team, so a reconnect must not lose them.
+                let scope_matches = scopes.iter().any(|scope| entry.scope == scope.as_str());
+                let team_matches = if entry.scope == RealtimeScope::Team.as_str() {
+                    entry.team_id == team_id
+                } else {
+                    true
+                };
+                if !scope_matches || !team_matches {
                     continue;
                 }
                 if let Some(event) = entry.into_event(contest_id) {

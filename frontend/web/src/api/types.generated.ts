@@ -1412,6 +1412,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/contests/{contest_id}/clarifications/public": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPublicClarifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/contests/{contest_id}/extensions": {
         parameters: {
             query?: never;
@@ -2872,7 +2888,7 @@ export interface components {
             /** Format: int64 */
             contestId?: number | null;
             idempotencyKey: string;
-            participationType?: null | components["schemas"]["ParticipationType"];
+            participationType?: components["schemas"]["ParticipationType"] | null;
             /**
              * @description Require every generated account in this batch to change its password at
              *     first login. Defaults to `true`; set to `false` only when the operator
@@ -3110,7 +3126,6 @@ export interface components {
             customDensity?: string | null;
             customFontFamily?: string | null;
             customForegroundColor?: string | null;
-            customLogoObjectKey?: string | null;
             customShowClock?: boolean | null;
             customShowLogo?: boolean | null;
             /** Format: int64 */
@@ -3188,7 +3203,7 @@ export interface components {
             /** Format: int64 */
             problemId: number;
             slug: string;
-            statement?: null | components["schemas"]["PublishedStatementResponse"];
+            statement?: components["schemas"]["PublishedStatementResponse"] | null;
             /** Format: int32 */
             timeLimitMs: number;
             title: string;
@@ -3347,7 +3362,7 @@ export interface components {
             token: string;
         };
         CurrentUserResponse: {
-            competition?: null | components["schemas"]["CompetitionSessionResponse"];
+            competition?: components["schemas"]["CompetitionSessionResponse"] | null;
             displayName: string;
             /** Format: int64 */
             id: number;
@@ -3484,12 +3499,12 @@ export interface components {
             version: number;
         };
         HealthResponse: {
-            cups?: null | components["schemas"]["DependencyHealth"];
-            judgeDispatch?: null | components["schemas"]["JudgeDispatchHealth"];
-            objectCleanup?: null | components["schemas"]["ObjectCleanupHealth"];
-            objectStorage?: null | components["schemas"]["DependencyHealth"];
-            realtimeOutbox?: null | components["schemas"]["RealtimeOutboxHealth"];
-            redis?: null | components["schemas"]["DependencyHealth"];
+            cups?: components["schemas"]["DependencyHealth"] | null;
+            judgeDispatch?: components["schemas"]["JudgeDispatchHealth"] | null;
+            objectCleanup?: components["schemas"]["ObjectCleanupHealth"] | null;
+            objectStorage?: components["schemas"]["DependencyHealth"] | null;
+            realtimeOutbox?: components["schemas"]["RealtimeOutboxHealth"] | null;
+            redis?: components["schemas"]["DependencyHealth"] | null;
             service: string;
             status: components["schemas"]["HealthStatus"];
             /** Format: date-time */
@@ -3504,7 +3519,7 @@ export interface components {
         HeartbeatResponse: {
             /** Format: int64 */
             commandId?: number | null;
-            groupPlayback?: null | components["schemas"]["GroupPlaybackResponse"];
+            groupPlayback?: components["schemas"]["GroupPlaybackResponse"] | null;
             /** Format: int64 */
             instanceId: number;
             /** Format: date-time */
@@ -3578,7 +3593,7 @@ export interface components {
             failed: number;
             /** Format: int64 */
             pending: number;
-            rabbitmq?: null | components["schemas"]["RabbitMqHealth"];
+            rabbitmq?: components["schemas"]["RabbitMqHealth"] | null;
             workers: components["schemas"]["WorkerFleetHealth"];
         };
         JudgeQueueStatusResponse: {
@@ -3634,6 +3649,14 @@ export interface components {
             totalTests: number;
         };
         LifecycleTransitionRequest: {
+            /**
+             * Format: date-time
+             * @description Required when reopening an ended contest (`ENDED -> RUNNING`): the
+             *     corrected end time, applied in the same statement as the status change
+             *     so the lifecycle runner cannot immediately re-end the contest. Ignored
+             *     for every other transition.
+             */
+            endAt?: string | null;
             to: components["schemas"]["ContestStatus"];
         };
         LifecycleTransitionResponse: {
@@ -3929,7 +3952,7 @@ export interface components {
         };
         PageResponse_TeamResponse: {
             content: {
-                account?: null | components["schemas"]["TeamAccountResponse"];
+                account?: components["schemas"]["TeamAccountResponse"] | null;
                 /** Format: date-time */
                 createdAt: string;
                 /** Format: date-time */
@@ -4262,6 +4285,30 @@ export interface components {
             /** Format: int32 */
             score: number;
             status: string;
+        };
+        /**
+         * @description A publicly answered clarification, as seen by any rostered team. Asking
+         *     teams stay anonymous: a broadcast reply belongs to the jury, and who asked
+         *     it is nobody else's business (requirement 14: public replies reach every
+         *     team).
+         */
+        PublicClarificationResponse: {
+            /** Format: int64 */
+            contestId: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: int64 */
+            id: number;
+            problemAlias?: string | null;
+            /** Format: int64 */
+            problemId?: number | null;
+            question: string;
+            /** Format: date-time */
+            repliedAt: string;
+            reply: string;
+            scope: string;
+            /** Format: date-time */
+            updatedAt: string;
         };
         PublicationRequest: {
             /** Format: int32 */
@@ -4797,7 +4844,7 @@ export interface components {
             teamId: number;
         };
         TeamResponse: {
-            account?: null | components["schemas"]["TeamAccountResponse"];
+            account?: components["schemas"]["TeamAccountResponse"] | null;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -4873,7 +4920,7 @@ export interface components {
             name?: string | null;
             /** Format: date-time */
             startAt?: string | null;
-            visibility?: null | components["schemas"]["ContestVisibility"];
+            visibility?: components["schemas"]["ContestVisibility"] | null;
         };
         UpdateProblemRequest: {
             defaultLangCode?: string | null;
@@ -10672,6 +10719,51 @@ export interface operations {
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+        };
+    };
+    listPublicClarifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contest_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicClarificationResponse"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

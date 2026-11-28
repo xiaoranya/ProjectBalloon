@@ -42,7 +42,6 @@ pub struct ConfigResponse {
     pub(super) custom_density: Option<String>,
     pub(super) custom_show_clock: Option<bool>,
     pub(super) custom_show_logo: Option<bool>,
-    pub(super) custom_logo_object_key: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub(super) updated_at: Option<OffsetDateTime>,
 }

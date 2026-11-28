@@ -263,6 +263,9 @@ const english: Record<string, string> = {
   裁判回复: 'Judge Reply',
   公开回复: 'Public reply',
   仅本队可见: 'Visible to your team only',
+  公开答疑: 'Public Clarifications',
+  '裁判公开回复的问答，全体在册队伍可见。':
+    'Questions the judges answered publicly, visible to every rostered team.',
   '该问题已关闭，未提供回复。': 'This question was closed without a reply.',
   '裁判尚未回复。': 'The judges have not replied yet.',
   待回复: 'Pending reply',

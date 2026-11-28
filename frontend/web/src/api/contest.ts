@@ -28,6 +28,7 @@ export const contestApi = {
     problemId: number,
     language: string,
     source: File,
+    idempotencyKey?: string,
   ): Promise<SubmitResponse> {
     const form = new FormData();
     form.append('metadata', JSON.stringify({ problemId, language }));
@@ -35,6 +36,7 @@ export const contestApi = {
     return apiRequest(`/api/contests/${contestId}/submissions`, {
       method: 'POST',
       body: form,
+      ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
     });
   },
 

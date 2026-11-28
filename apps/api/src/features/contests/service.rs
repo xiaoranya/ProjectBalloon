@@ -431,6 +431,7 @@ impl ContestService {
         &self,
         contest_id: i64,
         to: ContestStatus,
+        new_end_at: Option<OffsetDateTime>,
         actor: &AuthUser,
         request_ip: IpAddr,
     ) -> Result<LifecycleTransitionResponse, AppError> {
@@ -453,6 +454,59 @@ impl ContestService {
         };
         validate_contest_transition(from.domain(), to.domain(), schedule)
             .map_err(map_transition_error)?;
+        // Reopening an ended contest fixes a mistaken end time, so it must
+        // carry the corrected end time in the same write. Without it the
+        // lifecycle runner would re-end the contest within its grace window.
+        let mut reopen_end_at: Option<OffsetDateTime> = None;
+        if from == ContestStatus::Ended && to == ContestStatus::Running {
+            if !actor.is_super_admin() {
+                return Err(AppError::forbidden(
+                    "CONTEST_REOPEN_FORBIDDEN",
+                    "Only a super administrator can reopen an ended contest",
+                ));
+            }
+            if current.scoreboard_revealed_at.is_some() {
+                return Err(AppError::conflict(
+                    "CONTEST_REOPEN_ALREADY_REVEALED",
+                    "The final scoreboard has already been revealed",
+                ));
+            }
+            let resolver_done = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM resolver_runs WHERE contest_id = $1 AND status = 'COMPLETED')",
+            )
+            .bind(contest_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| {
+                AppError::internal("check resolver completion for contest reopen", error)
+            })?;
+            if resolver_done {
+                return Err(AppError::conflict(
+                    "CONTEST_REOPEN_RESOLVER_COMPLETED",
+                    "The award ceremony already ran; reopen is no longer possible",
+                ));
+            }
+            let end_at = new_end_at.ok_or_else(|| {
+                AppError::validation("endAt", "is required when reopening an ended contest")
+            })?;
+            let freeze_at = current.freeze_at.ok_or_else(|| {
+                AppError::validation("endAt", "cannot be validated without a freeze time")
+            })?;
+            if end_at <= freeze_at {
+                return Err(AppError::validation("endAt", "must be later than the freeze time"));
+            }
+            if end_at <= OffsetDateTime::now_utc() {
+                return Err(AppError::validation("endAt", "must be in the future"));
+            }
+            self.require_non_overlapping_schedule(
+                &mut transaction,
+                Some(contest_id),
+                current.start_at,
+                Some(end_at),
+            )
+            .await?;
+            reopen_end_at = Some(end_at);
+        }
         if to == ContestStatus::FrozenConfig {
             let (problem_count, missing_colors) = sqlx::query_as::<_, (i64, i64)>(
                 r#"
@@ -498,6 +552,7 @@ impl ContestService {
             r#"
             UPDATE contests
             SET status = $1,
+                end_at = COALESCE($3, end_at),
                 version = version + 1,
                 updated_at = now()
             WHERE id = $2 AND deleted_at IS NULL
@@ -506,6 +561,7 @@ impl ContestService {
         )
         .bind(to.as_str())
         .bind(contest_id)
+        .bind(reopen_end_at)
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| AppError::internal("persist contest transition", error))?;

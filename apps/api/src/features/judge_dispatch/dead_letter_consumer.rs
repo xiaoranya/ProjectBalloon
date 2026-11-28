@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::features::judge_dispatch::{
     error::JudgeDispatchError, topology, within_request_timeout,
 };
+use crate::features::realtime::RealtimeOutbox;
 
 /// Consumes the `judge.dead` queue so dead-lettered tasks and permanently
 /// rejected results never leave a submission stuck in `JUDGING`. Each dead
@@ -34,6 +35,7 @@ pub struct RabbitDeadLetterConsumer {
     /// Per-judgement requeue counter. A deterministic database failure used to
     /// requeue the same dead letter forever, pinning a CPU and log line to it.
     redeliveries: std::sync::Mutex<std::collections::HashMap<Uuid, u32>>,
+    outbox: Option<RealtimeOutbox>,
 }
 
 /// Requeues allowed for one dead letter before it is acknowledged without being
@@ -57,7 +59,17 @@ impl RabbitDeadLetterConsumer {
             reconnect_delay,
             prefetch,
             redeliveries: std::sync::Mutex::new(std::collections::HashMap::new()),
+            outbox: None,
         }
+    }
+
+    /// Realtime events used to be written into the PostgreSQL
+    /// `realtime_outbox` table, which nothing reads any more; they go through
+    /// the Redis outbox now.
+    #[must_use]
+    pub fn with_outbox_option(mut self, outbox: Option<RealtimeOutbox>) -> Self {
+        self.outbox = outbox;
+        self
     }
 
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
@@ -130,7 +142,13 @@ impl RabbitDeadLetterConsumer {
                         return Err(JudgeDispatchError::ConsumerCancelled("Judge dead-letter"));
                     };
                     let delivery = delivery?;
-                    process_delivery(&self.database, &delivery, &self.redeliveries).await?;
+                    process_delivery(
+                        &self.database,
+                        self.outbox.as_ref(),
+                        &delivery,
+                        &self.redeliveries,
+                    )
+                    .await?;
                 }
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
@@ -169,6 +187,7 @@ struct DeadLetterContext {
 
 async fn process_delivery(
     database: &PgPool,
+    outbox: Option<&RealtimeOutbox>,
     delivery: &Delivery,
     redeliveries: &std::sync::Mutex<std::collections::HashMap<Uuid, u32>>,
 ) -> Result<(), JudgeDispatchError> {
@@ -177,7 +196,7 @@ async fn process_delivery(
         delivery.ack(BasicAckOptions::default()).await?;
         return Ok(());
     };
-    match recover_stuck_submission(database, judgement_id, submission_id).await {
+    match recover_stuck_submission(database, outbox, judgement_id, submission_id).await {
         Ok(()) => {
             forget_redeliveries(redeliveries, judgement_id);
             delivery.ack(BasicAckOptions::default()).await?;
@@ -256,6 +275,7 @@ fn parse_dead_letter(data: &[u8]) -> Option<(Uuid, i64)> {
 
 async fn recover_stuck_submission(
     database: &PgPool,
+    outbox: Option<&RealtimeOutbox>,
     judgement_id: Uuid,
     submission_id: i64,
 ) -> Result<(), DeadLetterError> {
@@ -316,6 +336,9 @@ async fn recover_stuck_submission(
         .bind(completed_at)
         .execute(&mut *transaction)
         .await?;
+    // Capture the refresh hint inside the transaction, but publish it only
+    // after commit: a Redis failure must never roll back the repair (S1).
+    let mut team_event: Option<(i64, i64)> = None;
     if context.submission_scope == "CONTEST" {
         let contest_id = context.contest_id.ok_or_else(|| {
             DeadLetterError::Permanent("contest submission has no contest".into())
@@ -323,24 +346,7 @@ async fn recover_stuck_submission(
         let team_id = context
             .team_id
             .ok_or_else(|| DeadLetterError::Permanent("contest submission has no team".into()))?;
-        sqlx::query(
-            r#"
-            INSERT INTO realtime_outbox
-                (event_id, contest_id, event_type, scope, team_id, payload_json)
-            VALUES ($1, $2, 'SUBMISSION_STATUS_CHANGED', 'TEAM', $3, $4)
-            "#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(contest_id)
-        .bind(team_id)
-        .bind(json!({
-            "submissionId": submission_id,
-            "judgementId": judgement_id,
-            "status": "SYSTEM_ERROR",
-            "verdict": "SYSTEM_ERROR"
-        }))
-        .execute(&mut *transaction)
-        .await?;
+        team_event = Some((contest_id, team_id));
     }
     // Practice progress is not incremented here: a recovered SYSTEM_ERROR is a
     // best-effort terminal state, and the next genuine result for a rejudged
@@ -356,6 +362,22 @@ async fn recover_stuck_submission(
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
+    if let Some((contest_id, team_id)) = team_event {
+        crate::features::realtime::outbox::publish_best_effort(
+            outbox,
+            contest_id,
+            "SUBMISSION_STATUS_CHANGED",
+            "TEAM",
+            Some(team_id),
+            json!({
+                "submissionId": submission_id,
+                "judgementId": judgement_id,
+                "status": "SYSTEM_ERROR",
+                "verdict": "SYSTEM_ERROR"
+            }),
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -448,9 +470,9 @@ mod tests {
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
     async fn stuck_submission_is_marked_system_error_and_ack_is_idempotent(pool: PgPool) {
-        let (judgement_id, submission_id, contest_id) = seed_stuck_submission(&pool).await;
+        let (judgement_id, submission_id, _contest_id) = seed_stuck_submission(&pool).await;
 
-        recover_stuck_submission(&pool, judgement_id, submission_id)
+        recover_stuck_submission(&pool, None, judgement_id, submission_id)
             .await
             .expect("recover stuck submission");
 
@@ -471,32 +493,23 @@ mod tests {
         assert!(completed_at);
         assert_eq!(submission_status, "COMPLETED");
 
-        let outbox = sqlx::query_scalar::<_, i64>(
-            r#"
-            SELECT count(*) FROM realtime_outbox
-            WHERE contest_id = $1 AND event_type = 'SUBMISSION_STATUS_CHANGED'
-              AND payload_json ->> 'judgementId' = $2::text
-            "#,
-        )
-        .bind(contest_id)
-        .bind(judgement_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count outbox events");
-        assert_eq!(outbox, 1);
+        // Realtime hints go through the Redis outbox now; the PostgreSQL
+        // `realtime_outbox` table is dead and must stay empty.
+        let outbox = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM realtime_outbox")
+            .fetch_one(&pool)
+            .await
+            .expect("count outbox events");
+        assert_eq!(outbox, 0);
 
         // Recovery is idempotent: a second delivery must not mutate anything.
-        recover_stuck_submission(&pool, judgement_id, submission_id)
+        recover_stuck_submission(&pool, None, judgement_id, submission_id)
             .await
             .expect("repeat recovery is a no-op");
-        let unchanged = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM realtime_outbox WHERE contest_id = $1 AND event_type = 'SUBMISSION_STATUS_CHANGED'",
-        )
-        .bind(contest_id)
-        .fetch_one(&pool)
-        .await
-        .expect("count outbox events again");
-        assert_eq!(unchanged, 1);
+        let unchanged = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM realtime_outbox")
+            .fetch_one(&pool)
+            .await
+            .expect("count outbox events again");
+        assert_eq!(unchanged, 0);
     }
 
     #[sqlx::test(migrations = "../../migrations")]
@@ -543,7 +556,7 @@ mod tests {
             .await
             .expect("insert judgement");
 
-        recover_stuck_submission(&pool, judgement_id, submission_id)
+        recover_stuck_submission(&pool, None, judgement_id, submission_id)
             .await
             .expect("recover stuck practice submission");
 
@@ -560,7 +573,7 @@ mod tests {
             .expect("count realtime outbox events");
         assert_eq!(outbox_events, 0, "PRACTICE recovery must not enqueue realtime events");
 
-        recover_stuck_submission(&pool, judgement_id, submission_id)
+        recover_stuck_submission(&pool, None, judgement_id, submission_id)
             .await
             .expect("repeat recovery is a no-op");
     }
@@ -577,7 +590,7 @@ mod tests {
         .await
         .expect("finalize judgement");
 
-        recover_stuck_submission(&pool, judgement_id, submission_id)
+        recover_stuck_submission(&pool, None, judgement_id, submission_id)
             .await
             .expect("completed judgement is a no-op");
 
@@ -593,7 +606,7 @@ mod tests {
     #[sqlx::test(migrations = "../../migrations")]
     #[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
     async fn unknown_judgement_is_a_permanent_error(pool: PgPool) {
-        let error = recover_stuck_submission(&pool, Uuid::new_v4(), 42)
+        let error = recover_stuck_submission(&pool, None, Uuid::new_v4(), 42)
             .await
             .expect_err("unknown judgement must fail");
         assert!(matches!(error, DeadLetterError::Permanent(_)));

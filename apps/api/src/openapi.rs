@@ -146,6 +146,7 @@ const SWAGGER_UI_PATH: &str = "/api/docs";
         balloons::note,
         clarifications::ask,
         clarifications::list_mine,
+        clarifications::list_public,
         clarifications::list_all,
         clarifications::get,
         clarifications::reply,
@@ -397,6 +398,7 @@ mod tests {
         ("/api/balloons/{id}/note", "patch"),
         ("/api/contests/{contest_id}/clarifications", "post"),
         ("/api/contests/{contest_id}/clarifications/mine", "get"),
+        ("/api/contests/{contest_id}/clarifications/public", "get"),
         ("/api/contests/{contest_id}/clarifications/all", "get"),
         ("/api/clarifications/{id}", "get"),
         ("/api/clarifications/{id}/reply", "post"),
@@ -514,6 +516,7 @@ mod tests {
         ("/api/balloons/{id}/note", "patch"),
         ("/api/contests/{contest_id}/clarifications", "post"),
         ("/api/contests/{contest_id}/clarifications/mine", "get"),
+        ("/api/contests/{contest_id}/clarifications/public", "get"),
         ("/api/contests/{contest_id}/clarifications/all", "get"),
         ("/api/clarifications/{id}", "get"),
         ("/api/clarifications/{id}/reply", "post"),
@@ -624,7 +627,7 @@ mod tests {
             })
             .sum::<usize>();
         // Update this snapshot count when a documented endpoint is intentionally added or removed.
-        assert_eq!(operation_count, 207);
+        assert_eq!(operation_count, 208);
 
         for (path, method) in EXPECTED_OPERATIONS {
             assert!(

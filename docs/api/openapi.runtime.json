@@ -8236,6 +8236,71 @@
         ]
       }
     },
+    "/api/contests/{contest_id}/clarifications/public": {
+      "get": {
+        "tags": [
+          "clarifications"
+        ],
+        "operationId": "listPublicClarifications",
+        "parameters": [
+          {
+            "name": "contest_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PublicClarificationResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/api/contests/{contest_id}/extensions": {
       "post": {
         "tags": [
@@ -17265,12 +17330,6 @@
               "null"
             ]
           },
-          "customLogoObjectKey": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "customShowClock": {
             "type": [
               "boolean",
@@ -19122,6 +19181,14 @@
           "to"
         ],
         "properties": {
+          "endAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Required when reopening an ended contest (`ENDED -> RUNNING`): the\ncorrected end time, applied in the same statement as the status change\nso the lifecycle runner cannot immediately re-end the contest. Ignored\nfor every other transition."
+          },
           "to": {
             "$ref": "#/components/schemas/ContestStatus"
           }
@@ -21216,6 +21283,64 @@
           }
         },
         "additionalProperties": false
+      },
+      "PublicClarificationResponse": {
+        "type": "object",
+        "description": "A publicly answered clarification, as seen by any rostered team. Asking\nteams stay anonymous: a broadcast reply belongs to the jury, and who asked\nit is nobody else's business (requirement 14: public replies reach every\nteam).",
+        "required": [
+          "id",
+          "contestId",
+          "scope",
+          "question",
+          "reply",
+          "repliedAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "contestId": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "problemAlias": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "problemId": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "question": {
+            "type": "string"
+          },
+          "repliedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reply": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       },
       "PublicationRequest": {
         "type": "object",

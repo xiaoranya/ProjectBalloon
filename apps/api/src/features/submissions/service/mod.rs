@@ -95,6 +95,7 @@ impl SubmissionService {
         &self,
         contest_id: i64,
         command: ValidatedSubmission,
+        idempotency_key: Option<&str>,
         actor: &AuthUser,
         request_ip: IpAddr,
         storage: &ObjectStorageHandle,
@@ -108,6 +109,13 @@ impl SubmissionService {
                 "Only a team account can create submissions",
             ));
         }
+        // An explicitly empty header is a client bug; absent means "legacy
+        // client, no deduplication".
+        let idempotency_key =
+            idempotency_key.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned);
+        if idempotency_key.as_deref().is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_LEN) {
+            return Err(AppError::validation("Idempotency-Key", "must be at most 128 characters"));
+        }
         let preflight =
             load_context_pool(&self.database, contest_id, command.problem_id, actor.id).await?;
         require_language(&preflight.languages, &command.language)?;
@@ -117,6 +125,22 @@ impl SubmissionService {
         let similarity = source_similarity_signature(&command.source);
         let source_object_key =
             keys::submission_source(contest_id, preflight.team_id, command.extension);
+        // A replayed key means the source object is already stored under a
+        // different generated key, so the upload below would be a stray object
+        // the cleanup scanner eventually deletes anyway. Detect the replay
+        // before writing anything: cheap, and no compensation path needed.
+        if let Some(key) = idempotency_key.as_deref() {
+            let fingerprint = IdempotentFingerprint {
+                problem_id: command.problem_id,
+                language: command.language.clone(),
+                source_sha256: source_sha256.clone(),
+            };
+            if let Some(existing) =
+                load_idempotent_replay(&self.database, preflight.team_id, key, &fingerprint).await?
+            {
+                return Ok(existing);
+            }
+        }
         storage
             .backend()
             .put(
@@ -147,6 +171,7 @@ impl SubmissionService {
                 &source_fingerprint,
                 similarity.simhash,
                 similarity.token_count,
+                idempotency_key.as_deref(),
                 actor,
                 request_ip,
             )
@@ -168,6 +193,73 @@ impl SubmissionService {
         }
         persisted.map_err(PersistFailure::into_app_error)
     }
+}
+
+/// Longest accepted `Idempotency-Key` header, matching the column width.
+const MAX_IDEMPOTENCY_KEY_LEN: usize = 128;
+
+/// The submitted content an idempotency key must match to replay.
+#[derive(Debug, Clone)]
+struct IdempotentFingerprint {
+    problem_id: i64,
+    language: String,
+    source_sha256: String,
+}
+
+/// Replays an earlier submission recorded under the same idempotency key.
+///
+/// The same key with identical content returns the original response, so a
+/// client retrying after a timeout cannot create a second submission (and a
+/// second penalty). The same key with different content is a client bug and is
+/// rejected instead of silently judged. `None` means the key is unused.
+async fn load_idempotent_replay(
+    database: &PgPool,
+    team_id: i64,
+    key: &str,
+    fingerprint: &IdempotentFingerprint,
+) -> Result<Option<SubmitResponse>, AppError> {
+    let existing = sqlx::query_as::<_, (i64, OffsetDateTime, i64, String, String)>(
+        r#"
+        SELECT id, submitted_at, problem_id, language, source_sha256
+        FROM submissions
+        WHERE team_id = $1 AND client_request_key = $2
+        "#,
+    )
+    .bind(team_id)
+    .bind(key)
+    .fetch_optional(database)
+    .await
+    .map_err(|error| AppError::internal("look up idempotent submission", error))?;
+    let Some((submission_id, submitted_at, existing_problem, existing_language, existing_sha)) =
+        existing
+    else {
+        return Ok(None);
+    };
+    if existing_problem != fingerprint.problem_id
+        || existing_language != fingerprint.language
+        || existing_sha != fingerprint.source_sha256
+    {
+        return Err(AppError::conflict(
+            "IDEMPOTENCY_KEY_REUSED",
+            "This idempotency key was already used for a different submission",
+        ));
+    }
+    let judgement_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM judgements WHERE submission_id = $1 AND active_marker IS TRUE",
+    )
+    .bind(submission_id)
+    .fetch_one(database)
+    .await
+    .map_err(|error| AppError::internal("look up idempotent judgement", error))?;
+    let status = sqlx::query_scalar::<_, String>("SELECT status FROM submissions WHERE id = $1")
+        .bind(submission_id)
+        .fetch_one(database)
+        .await
+        .map_err(|error| AppError::internal("look up idempotent status", error))?;
+    let status = project_balloon_domain::SubmissionStatus::parse(&status)
+        .map(project_balloon_domain::SubmissionStatus::as_str)
+        .unwrap_or("PENDING");
+    Ok(Some(SubmitResponse { submission_id, judgement_id, status, submitted_at }))
 }
 
 /// Why a submission insert failed, split by whether the uploaded source object
@@ -213,6 +305,7 @@ impl SubmissionService {
         source_fingerprint: &str,
         source_simhash: i64,
         source_token_count: i32,
+        client_request_key: Option<&str>,
         actor: &AuthUser,
         request_ip: IpAddr,
     ) -> Result<SubmitResponse, PersistFailure> {
@@ -226,13 +319,18 @@ impl SubmissionService {
         require_language(&context.languages, language)?;
         enforce_rate_limit(&mut transaction, contest_id, context.team_id).await?;
 
-        let (submission_id, submitted_at) = sqlx::query_as::<_, (i64, OffsetDateTime)>(
+        let command_ref = IdempotentFingerprint {
+            problem_id,
+            language: language.to_owned(),
+            source_sha256: source_sha256.to_owned(),
+        };
+        let insert = sqlx::query_as::<_, (i64, OffsetDateTime)>(
             r#"
             INSERT INTO submissions
                 (contest_id, problem_id, team_id, language, source_object_key,
                  source_size_bytes, source_sha256, source_fingerprint,
-                 source_simhash, source_token_count, status)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING')
+                 source_simhash, source_token_count, status, client_request_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'PENDING', $11)
             RETURNING id, submitted_at
             "#,
         )
@@ -246,13 +344,54 @@ impl SubmissionService {
         .bind(source_fingerprint)
         .bind(source_simhash)
         .bind(source_token_count)
+        .bind(client_request_key)
         .fetch_one(&mut *transaction)
-        .await
-        .map_err(|error| {
-            AppError::internal("insert submission", error)
-                .with_contest_id(contest_id)
-                .with_user_id(actor.id)
-        })?;
+        .await;
+        let (submission_id, submitted_at) = match insert {
+            Ok(row) => row,
+            // A twin with the same (team, key) won a concurrent race: replay
+            // its row (or reject a content mismatch) instead of failing.
+            Err(sqlx::Error::Database(error))
+                if error.constraint().is_some_and(|constraint| {
+                    constraint == "submissions_team_client_request_key_key"
+                }) =>
+            {
+                let key = client_request_key.ok_or_else(|| {
+                    AppError::internal_message(
+                        "unique violation without an idempotency key",
+                        "submissions_team_client_request_key_key",
+                    )
+                })?;
+                transaction.rollback().await.map_err(|error| {
+                    AppError::internal("roll back duplicate submission", error)
+                        .with_contest_id(contest_id)
+                        .with_user_id(actor.id)
+                })?;
+                // The violation proves a twin row exists; `None` here would
+                // mean it vanished mid-flight, which is an internal error.
+                return load_idempotent_replay(&self.database, context.team_id, key, &command_ref)
+                    .await
+                    .and_then(|replay| {
+                        replay.map_or_else(
+                            || {
+                                Err(AppError::internal_message(
+                                    "idempotent twin vanished after a unique violation",
+                                    key.to_owned(),
+                                ))
+                            },
+                            Ok,
+                        )
+                    })
+                    .map_err(PersistFailure::RolledBack);
+            }
+            Err(error) => {
+                return Err(PersistFailure::RolledBack(
+                    AppError::internal("insert submission", error)
+                        .with_contest_id(contest_id)
+                        .with_user_id(actor.id),
+                ));
+            }
+        };
         let judgement_id = Uuid::new_v4();
         sqlx::query("INSERT INTO judgements (id, submission_id) VALUES ($1, $2)")
             .bind(judgement_id)

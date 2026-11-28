@@ -96,7 +96,7 @@ describe('ProblemDetailView', () => {
     await wrapper.find('form').trigger('submit');
     await flushPromises();
 
-    expect(contestApi.submit).toHaveBeenCalledWith(7, 1, 'output', file);
+    expect(contestApi.submit).toHaveBeenCalledWith(7, 1, 'output', file, expect.any(String));
     expect(push).toHaveBeenCalledWith('/contests/7/submissions/9');
   });
 
@@ -114,8 +114,44 @@ describe('ProblemDetailView', () => {
     await wrapper.find('form').trigger('submit');
     await flushPromises();
 
-    expect(contestApi.submit).toHaveBeenCalledWith(7, 1, 'cpp', file);
+    expect(contestApi.submit).toHaveBeenCalledWith(7, 1, 'cpp', file, expect.any(String));
     expect(push).toHaveBeenCalledWith('/contests/7/submissions/9');
+  });
+
+  it('retries reuse the idempotency key; a changed source or success mints a new one', async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    await wrapper.find('textarea').setValue('int main() { return 0; }');
+    vi.mocked(contestApi.submit)
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValue({
+        submissionId: 9,
+        judgementId: 'j-9',
+        status: 'PENDING',
+        submittedAt: '',
+      });
+
+    // The retry of the exact same intent carries the same key.
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+
+    const keyOf = (index: number) => vi.mocked(contestApi.submit).mock.calls[index][4] as string;
+    expect(keyOf(0)).toBe(keyOf(1));
+
+    // Editing the source is a new intent: fresh key.
+    await wrapper.find('textarea').setValue('int main() { return 1; }');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    expect(keyOf(2)).not.toBe(keyOf(1));
+
+    // A successful submit consumes its key: the next attempt is brand-new.
+    await wrapper.find('textarea').setValue('int main() { return 1; }');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+    expect(keyOf(3)).not.toBe(keyOf(2));
   });
 
   it('rejects a source file whose extension does not match the language', async () => {

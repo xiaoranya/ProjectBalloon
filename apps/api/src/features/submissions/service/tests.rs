@@ -181,6 +181,7 @@ async fn submission_persists_authoritative_task_and_compensates_rejection(pool: 
                 extension: ".cpp",
                 source: Bytes::from_static(b"int main() { return 0; }"),
             },
+            None,
             &actor,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             &storage,
@@ -258,6 +259,7 @@ async fn submission_persists_authoritative_task_and_compensates_rejection(pool: 
                 extension: ".cpp",
                 source: Bytes::from_static(b"int main(){ return 1; }"),
             },
+            None,
             &second_actor,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             &storage,
@@ -599,6 +601,7 @@ async fn submission_persists_authoritative_task_and_compensates_rejection(pool: 
                 extension: ".cpp",
                 source: Bytes::from_static(b"int main() { return 1; }"),
             },
+            None,
             &actor,
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             &storage,
@@ -606,4 +609,167 @@ async fn submission_persists_authoritative_task_and_compensates_rejection(pool: 
         .await;
     assert!(rejected.is_err());
     assert_eq!(memory.objects.lock().expect("memory storage lock").len(), before);
+}
+
+/// Seeds the running contest / rostered team / assigned problem the submit
+/// tests need, mirroring `submission_persists_authoritative_task_...`.
+async fn seed_idempotency_fixture(
+    pool: &PgPool,
+) -> (i64, i64, AuthUser, ObjectStorageHandle, Arc<MemoryStorage>) {
+    let user_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type, enabled, password_reset_required) VALUES ('idem-team', 'test-hash', 'Idem Team', 'TEAM', true, false) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("insert team user");
+    let team_id =
+        sqlx::query_scalar::<_, i64>("INSERT INTO teams (name) VALUES ('Idem Team') RETURNING id")
+            .fetch_one(pool)
+            .await
+            .expect("insert team");
+    sqlx::query("INSERT INTO team_accounts (user_id, team_id) VALUES ($1, $2)")
+        .bind(user_id)
+        .bind(team_id)
+        .execute(pool)
+        .await
+        .expect("link team account");
+    let contest_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO contests (name, status, visibility, start_at, end_at) VALUES ('Idem Contest', 'RUNNING', 'PRIVATE', now() - interval '1 hour', now() + interval '1 hour') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("insert running contest");
+    sqlx::query(
+        "INSERT INTO contest_teams (contest_id, team_id, participation_type) VALUES ($1, $2, 'OFFICIAL')",
+    )
+    .bind(contest_id)
+    .bind(team_id)
+    .execute(pool)
+    .await
+    .expect("insert roster");
+    let problem_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO problems (slug, title, languages, testdata_version, testdata_object_key, testdata_sha256) VALUES ('idem-problem', 'Idem Problem', '[\"cpp\"]', 1, 'problems/1/testdata/v1/fixture.zip', $1) RETURNING id",
+    )
+    .bind("a".repeat(64))
+    .fetch_one(pool)
+    .await
+    .expect("insert problem");
+    sqlx::query(
+        "INSERT INTO problem_testdata_versions (problem_id, version, object_key, sha256, bytes, case_count) VALUES ($1, 1, 'problems/1/testdata/v1/fixture.zip', $2, 100, 1)",
+    )
+    .bind(problem_id)
+    .bind("a".repeat(64))
+    .execute(pool)
+    .await
+    .expect("insert test-data version");
+    sqlx::query(
+        "INSERT INTO contest_problems (contest_id, problem_id, alias, display_order) VALUES ($1, $2, 'A', 1)",
+    )
+    .bind(contest_id)
+    .bind(problem_id)
+    .execute(pool)
+    .await
+    .expect("assign problem");
+    let actor = AuthUser {
+        id: user_id,
+        username: "idem-team".into(),
+        display_name: "Idem Team".into(),
+        user_type: UserType::Team,
+        permissions: vec![],
+        password_reset_required: false,
+    };
+    let memory = Arc::new(MemoryStorage::default());
+    let storage = ObjectStorageHandle::with_buckets(
+        memory.clone(),
+        "problems-test".into(),
+        "sources-test".into(),
+    );
+    (contest_id, problem_id, actor, storage, memory)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn same_idempotency_key_replays_the_first_submission(pool: PgPool) {
+    let (contest_id, problem_id, actor, storage, _memory) = seed_idempotency_fixture(&pool).await;
+    let service = SubmissionService::new(pool.clone());
+    let command = |source: &'static [u8]| ValidatedSubmission {
+        problem_id,
+        language: "cpp".into(),
+        extension: ".cpp",
+        source: Bytes::from_static(source),
+    };
+    let first = service
+        .submit(
+            contest_id,
+            command(b"int main() { return 0; }"),
+            Some("retry-key-1"),
+            &actor,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &storage,
+        )
+        .await
+        .expect("first submission");
+    // A client retrying after a timeout gets the original submission back.
+    let replay = service
+        .submit(
+            contest_id,
+            command(b"int main() { return 0; }"),
+            Some("retry-key-1"),
+            &actor,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &storage,
+        )
+        .await
+        .expect("replayed submission");
+    assert_eq!(replay.submission_id, first.submission_id);
+    assert_eq!(replay.judgement_id, first.judgement_id);
+    assert_eq!(replay.submitted_at, first.submitted_at);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM submissions WHERE contest_id = $1")
+        .bind(contest_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count submissions");
+    assert_eq!(rows, 1, "a retried key must not create a second submission");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn same_idempotency_key_with_different_content_is_rejected(pool: PgPool) {
+    let (contest_id, problem_id, actor, storage, _memory) = seed_idempotency_fixture(&pool).await;
+    let service = SubmissionService::new(pool.clone());
+    let command = |source: &'static [u8]| ValidatedSubmission {
+        problem_id,
+        language: "cpp".into(),
+        extension: ".cpp",
+        source: Bytes::from_static(source),
+    };
+    service
+        .submit(
+            contest_id,
+            command(b"int main() { return 0; }"),
+            Some("retry-key-2"),
+            &actor,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &storage,
+        )
+        .await
+        .expect("first submission");
+    let error = service
+        .submit(
+            contest_id,
+            command(b"int main() { return 1; }"),
+            Some("retry-key-2"),
+            &actor,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &storage,
+        )
+        .await
+        .expect_err("a reused key with different content must be refused");
+    assert_eq!(error.code(), "IDEMPOTENCY_KEY_REUSED");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM submissions WHERE contest_id = $1")
+        .bind(contest_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count submissions");
+    assert_eq!(rows, 1);
 }
