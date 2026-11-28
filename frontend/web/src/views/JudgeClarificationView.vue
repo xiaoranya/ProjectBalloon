@@ -372,6 +372,7 @@ async function reply() {
     selected.value = await clarificationApi.reply(selected.value.id, {
       reply: replyForm.reply.trim(),
       visibility: replyForm.visibility,
+      expectedVersion: selected.value.version,
     });
     ElMessage.success(t('回复已保存'));
     await loadClarifications();

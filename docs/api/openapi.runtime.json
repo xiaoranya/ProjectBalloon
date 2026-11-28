@@ -21779,6 +21779,14 @@
           "visibility"
         ],
         "properties": {
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Version the replying operator saw. `None` keeps the legacy\nlast-writer-wins behavior; when present, a stale version is rejected\nwith 409 instead of silently overwriting a concurrent reply (P3-031)."
+          },
           "reply": {
             "type": "string"
           },

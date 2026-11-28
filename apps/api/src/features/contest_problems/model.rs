@@ -232,8 +232,15 @@ fn validate_order(value: i32) -> Result<i32, AppError> {
 
 fn validate_color(value: String) -> Result<String, AppError> {
     let value = value.trim().to_owned();
-    if value.is_empty() || value.chars().count() > 16 {
-        Err(AppError::validation("color", "must contain between 1 and 16 characters"))
+    // The color reaches the big-screen markup: control characters and
+    // bidirectional overrides would let a contest manager restyle or spoof
+    // the display (P3-047).
+    let hostile = value.chars().any(|c| {
+        c.is_control()
+            || matches!(u32::from(c), 0x200E..=0x200F | 0x202A..=0x202E | 0x2066..=0x2069)
+    });
+    if value.is_empty() || value.chars().count() > 16 || hostile {
+        Err(AppError::validation("color", "must contain between 1 and 16 safe characters"))
     } else {
         Ok(value)
     }

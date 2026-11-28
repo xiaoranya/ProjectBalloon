@@ -311,13 +311,44 @@ async fn transition_due(
     let sql = format!(
         "SELECT id,{timestamp_column} FROM contests WHERE status=$1 AND deleted_at IS NULL AND {timestamp_column} IS NOT NULL AND {due_condition} ORDER BY {timestamp_column},id FOR UPDATE SKIP LOCKED LIMIT 100"
     );
+    // The pair is fixed at the call site, but the domain state machine stays
+    // the single source of truth for what may follow what (P3-033).
+    let parse_state = |value: &str| {
+        use std::str::FromStr;
+        crate::features::contests::ContestStatus::from_str(value)
+            .map(crate::features::contests::ContestStatus::domain)
+            .map_err(|_| {
+                AppError::internal_message(
+                    "schedule automatic lifecycle transition",
+                    format!("unknown contest state {value}"),
+                )
+            })
+    };
+    let from_state = parse_state(from)?;
+    let to_state = parse_state(to)?;
+    if !from_state.can_transition_to(to_state) {
+        return Err(AppError::internal_message(
+            "schedule automatic lifecycle transition",
+            format!("{from}->{to} is not a legal transition"),
+        ));
+    }
     let due = sqlx::query_as::<_, (i64, time::OffsetDateTime)>(sqlx::AssertSqlSafe(sql))
         .bind(from)
         .fetch_all(&mut **transaction)
         .await
         .map_err(|error| AppError::internal("load due contest lifecycle transitions", error))?;
     for (contest_id, scheduled_at) in &due {
-        sqlx::query("UPDATE contests SET status=$2,version=version+1,updated_at=now() WHERE id=$1 AND status=$3").bind(contest_id).bind(to).bind(from).execute(&mut **transaction).await.map_err(|error| AppError::internal("advance contest lifecycle", error))?;
+        let changed = sqlx::query("UPDATE contests SET status=$2,version=version+1,updated_at=now() WHERE id=$1 AND status=$3").bind(contest_id).bind(to).bind(from).execute(&mut **transaction).await.map_err(|error| AppError::internal("advance contest lifecycle", error))?.rows_affected();
+        if changed != 1 {
+            // The row was locked above, so this should be unreachable — but
+            // writing milestones and audit trails for a transition that did
+            // not happen would be worse than skipping one (P3-033).
+            warn!(
+                contest_id = *contest_id,
+                from, to, "automatic lifecycle transition matched no row; skipping"
+            );
+            continue;
+        }
         insert_milestone(transaction, *contest_id, milestone, *scheduled_at, from, to).await?;
         automatic_audit(transaction, *contest_id, audit_action, &format!("{from}->{to}")).await?;
         lifecycle_event(

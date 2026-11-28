@@ -382,10 +382,9 @@ impl ContestService {
         let visibility = request
             .visibility
             .map_or(current.visibility, |visibility| visibility.as_str().to_owned());
-        let version_guard = request
-            .expected_version
-            .map(|version| format!(" AND version = {version}"))
-            .unwrap_or_default();
+        // The optimistic-lock guard travels as a bound parameter like every
+        // other input (P3-026).
+        let expected_version = request.expected_version;
         let sql = format!(
             r#"
             UPDATE contests
@@ -396,10 +395,13 @@ impl ContestService {
                 end_at = $5,
                 version = version + 1,
                 updated_at = now()
-            WHERE id = $6 AND deleted_at IS NULL{version_guard}
+            WHERE id = $6
+                AND deleted_at IS NULL
+                AND ($7::bigint IS NULL OR version = $7)
             RETURNING {CONTEST_COLUMNS}
             "#
         );
+        // Only the compile-time CONTEST_COLUMNS constant is interpolated.
         let updated = sqlx::query_as::<_, ContestRow>(sqlx::AssertSqlSafe(sql))
             .bind(name)
             .bind(visibility)
@@ -407,6 +409,7 @@ impl ContestService {
             .bind(freeze_at)
             .bind(end_at)
             .bind(contest_id)
+            .bind(expected_version)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(map_contest_write_error)?;

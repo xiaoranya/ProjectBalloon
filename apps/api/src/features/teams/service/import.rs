@@ -46,15 +46,23 @@ impl TeamService {
             .execute(&mut *transaction)
             .await
             .map_err(|error| AppError::internal("lock team import idempotency key", error))?;
-        if let Some((request_data, response_data)) =
-            sqlx::query_as::<_, (String, Option<String>)>(
-                "SELECT request_data, response_data FROM team_import_batches WHERE idempotency_key = $1",
+        if let Some((request_data, response_data, created_by_user_id)) =
+            sqlx::query_as::<_, (String, Option<String>, i64)>(
+                "SELECT request_data, response_data, created_by_user_id FROM team_import_batches WHERE idempotency_key = $1",
             )
             .bind(&request.idempotency_key)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(|error| AppError::internal("load existing team import", error))?
         {
+            // A guessed key must not replay someone else's batch (P3-037):
+            // the stored response is only visible to its initiator.
+            if created_by_user_id != actor.id {
+                return Err(AppError::forbidden(
+                    "FORBIDDEN",
+                    "This idempotency key belongs to another operator",
+                ));
+            }
             if request_data != request.request_hash {
                 return Err(AppError::conflict(
                     "TEAM_IMPORT_IDEMPOTENCY_CONFLICT",

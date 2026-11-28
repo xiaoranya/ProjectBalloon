@@ -129,7 +129,13 @@ describe('JudgeClarificationView', () => {
     await button(wrapper, '提交回复').trigger('click');
     await flushPromises();
 
-    expect(mocks.reply).toHaveBeenCalledWith(9, { reply: 'Public answer', visibility: 'PUBLIC' });
+    // The reply carries the version the operator saw (P3-031 optimistic lock);
+    // the loaded detail row is still at its initial version 0.
+    expect(mocks.reply).toHaveBeenCalledWith(9, {
+      reply: 'Public answer',
+      visibility: 'PUBLIC',
+      expectedVersion: 0,
+    });
   });
 
   it('converts only an answered PUBLIC reply using nullable defaults', async () => {

@@ -272,9 +272,31 @@ impl ClarificationService {
                 "Closed clarification cannot be replied to",
             ));
         }
-        sqlx::query("UPDATE clarifications SET reply = $2, reply_visibility = $3, replied_by = $4, replied_at = now(), status = 'ANSWERED', updated_at = now(), version = version + 1 WHERE id = $1")
-            .bind(id).bind(command.reply).bind(command.visibility).bind(actor.id)
-            .execute(&mut *tx).await.map_err(|error| AppError::internal("reply to clarification", error))?;
+        // With an expected version, a concurrent reply fails the guarded
+        // UPDATE instead of silently winning (P3-031).
+        let changed = sqlx::query(
+            r#"
+            UPDATE clarifications
+            SET reply = $2, reply_visibility = $3, replied_by = $4, replied_at = now(),
+                status = 'ANSWERED', updated_at = now(), version = version + 1
+            WHERE id = $1 AND ($5::int IS NULL OR version = $5)
+            "#,
+        )
+        .bind(id)
+        .bind(command.reply)
+        .bind(command.visibility)
+        .bind(actor.id)
+        .bind(command.expected_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| AppError::internal("reply to clarification", error))?
+        .rows_affected();
+        if changed == 0 {
+            return Err(AppError::conflict(
+                "CLARIFICATION_VERSION_STALE",
+                "Clarification was modified concurrently; reload and retry",
+            ));
+        }
         audit(&mut tx, actor.id, "CLARIFICATION_REPLIED", id, request_ip).await?;
         tx.commit()
             .await

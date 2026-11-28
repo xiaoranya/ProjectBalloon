@@ -26,6 +26,23 @@ impl TeamService {
             .map_err(|error| AppError::internal("begin team member creation", error))?;
         require_manage_team(&mut transaction, team_id, actor).await?;
         require_team_not_archived(&mut transaction, team_id).await?;
+        // The roster is capped at the application layer and again by the
+        // database trigger (`team_members_cap`, migration 0006) — the API
+        // answers a clean 409 instead of surfacing the raw constraint error
+        // (P3-027).
+        const MAX_TEAM_MEMBERS: i64 = 20;
+        let members =
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_members WHERE team_id = $1")
+                .bind(team_id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| AppError::internal("count team members", error))?;
+        if members >= MAX_TEAM_MEMBERS {
+            return Err(AppError::conflict(
+                "TEAM_MEMBER_CAP_REACHED",
+                "This team already has the maximum number of members",
+            ));
+        }
         let member = sqlx::query_as(
             r#"
             INSERT INTO team_members (team_id, name, email, phone, role_name)
@@ -40,7 +57,7 @@ impl TeamService {
         .bind(request.role_name)
         .fetch_one(&mut *transaction)
         .await
-        .map_err(|error| AppError::internal("create team member", error))?;
+        .map_err(map_member_write_error)?;
         record_audit(
             &mut transaction,
             actor.id,
@@ -187,4 +204,18 @@ fn member_id(member: &TeamMemberResponse) -> i64 {
 
 fn team_member_not_found() -> AppError {
     AppError::not_found("TEAM_MEMBER_NOT_FOUND", "Team member was not found")
+}
+
+/// Maps the roster-cap trigger to its 409; everything else stays internal.
+fn map_member_write_error(error: sqlx::Error) -> AppError {
+    if error.as_database_error().and_then(sqlx::error::DatabaseError::constraint)
+        == Some("team_members_cap")
+    {
+        AppError::conflict(
+            "TEAM_MEMBER_CAP_REACHED",
+            "This team already has the maximum number of members",
+        )
+    } else {
+        AppError::internal("create team member", error)
+    }
 }

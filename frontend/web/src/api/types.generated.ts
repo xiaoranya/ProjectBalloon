@@ -4437,6 +4437,13 @@ export interface components {
             contestIds: number[];
         };
         ReplyRequest: {
+            /**
+             * Format: int32
+             * @description Version the replying operator saw. `None` keeps the legacy
+             *     last-writer-wins behavior; when present, a stale version is rejected
+             *     with 409 instead of silently overwriting a concurrent reply (P3-031).
+             */
+            expectedVersion?: number | null;
             reply: string;
             visibility: string;
         };
