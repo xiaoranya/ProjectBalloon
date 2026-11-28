@@ -4276,6 +4276,14 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Paginated version history: `hasMore` reports a history longer than the
+         *     page instead of silently truncating it (P3-039).
+         */
+        ProblemTestdataVersionsResponse: {
+            hasMore: boolean;
+            items: components["schemas"]["ProblemTestdataVersionResponse"][];
+        };
         ProfileRequest: {
             displayName: string;
         };
@@ -14157,7 +14165,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProblemTestdataVersionResponse"][];
+                    "application/json": components["schemas"]["ProblemTestdataVersionsResponse"];
                 };
             };
             /** @description Authentication required */

@@ -13186,10 +13186,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ProblemTestdataVersionResponse"
-                  }
+                  "$ref": "#/components/schemas/ProblemTestdataVersionsResponse"
                 }
               }
             }
@@ -21245,6 +21242,25 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "ProblemTestdataVersionsResponse": {
+        "type": "object",
+        "description": "Paginated version history: `hasMore` reports a history longer than the\npage instead of silently truncating it (P3-039).",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemTestdataVersionResponse"
+            }
           }
         }
       },

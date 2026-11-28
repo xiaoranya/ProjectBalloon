@@ -69,6 +69,7 @@ impl ProblemService {
                 FROM problem_statements
                 WHERE problem_id = $1
                 ORDER BY lang_code
+                LIMIT 50
                 "#,
         )
         .bind(problem_id)

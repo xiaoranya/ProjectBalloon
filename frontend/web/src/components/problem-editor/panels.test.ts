@@ -360,10 +360,10 @@ describe('problem-editor panels', () => {
 
   it('TestdataTab lists versions, downloads, uploads, and activates', async () => {
     vi.mocked(adminProblemApi.downloadTestdata).mockResolvedValue(new Blob([new Uint8Array([1])]));
-    vi.mocked(adminProblemApi.listTestdataVersions).mockResolvedValue([
-      oldTestdataVersion,
-      { ...testdataVersion, version: 4 },
-    ]);
+    vi.mocked(adminProblemApi.listTestdataVersions).mockResolvedValue({
+      items: [oldTestdataVersion, { ...testdataVersion, version: 4 }],
+      hasMore: false,
+    });
     vi.mocked(adminProblemApi.activateTestdataVersion).mockResolvedValue({
       result: oldTestdataVersion,
       problem,

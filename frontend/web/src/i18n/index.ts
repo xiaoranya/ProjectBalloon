@@ -257,6 +257,8 @@ const english: Record<string, string> = {
   提交问题: 'Submit question',
   我的问题: 'My Questions',
   '仅显示本队问题和裁判回复。': "Only your team's questions and judge replies are shown.",
+  '版本历史超过 1000 条，仅显示最近 1000 条':
+    'The version history exceeds 1000 entries; only the latest 1000 are shown',
   本队尚未提交问题: 'Your team has not submitted any questions',
   '题目 {alias}': 'Problem {alias}',
   通用: 'General',

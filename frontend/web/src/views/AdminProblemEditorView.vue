@@ -130,7 +130,7 @@ async function loadProblem() {
       adminProblemApi.listStatements(problemId.value),
     ]);
     problem.value = loadedProblem;
-    testdataVersions.value = versions;
+    testdataVersions.value = versions.items;
     attachments.value = loadedAttachments;
     statements.value = loadedStatements;
   } catch (error) {

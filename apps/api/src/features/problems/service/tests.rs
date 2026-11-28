@@ -796,9 +796,9 @@ async fn testdata_versions_are_immutable_and_current_pointer_is_downloadable(poo
     assert_eq!(authoritative.case_count, Some(1));
     let history =
         service.list_testdata_versions(problem_id, &actor).await.expect("list test-data history");
-    assert_eq!(history.iter().map(|item| item.version).collect::<Vec<_>>(), vec![2, 1]);
-    assert!(history[0].active);
-    assert!(!history[1].active);
+    assert_eq!(history.items.iter().map(|item| item.version).collect::<Vec<_>>(), vec![2, 1]);
+    assert!(history.items[0].active);
+    assert!(!history.items[1].active);
     let first_download = service
         .download_testdata_version(problem_id, 1, &actor, &storage)
         .await

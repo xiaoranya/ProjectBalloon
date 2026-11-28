@@ -141,12 +141,19 @@ impl SubmissionService {
                 return Ok(existing);
             }
         }
+        // OUTPUT_ONLY submissions carry a ZIP; the practice side already
+        // stores it under the zip media type (P3-009).
+        let source_content_type = if command.language.eq_ignore_ascii_case("output") {
+            "application/zip"
+        } else {
+            "text/plain; charset=utf-8"
+        };
         storage
             .backend()
             .put(
                 storage.source_bucket(),
                 &source_object_key,
-                Some("text/plain; charset=utf-8"),
+                Some(source_content_type),
                 command.source.clone(),
             )
             .await

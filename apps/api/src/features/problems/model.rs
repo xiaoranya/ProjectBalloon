@@ -334,6 +334,15 @@ pub struct ProblemTestdataVersionResponse {
     pub created_at: OffsetDateTime,
 }
 
+/// Paginated version history: `hasMore` reports a history longer than the
+/// page instead of silently truncating it (P3-039).
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemTestdataVersionsResponse {
+    pub items: Vec<ProblemTestdataVersionResponse>,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivateTestdataVersionRequest {

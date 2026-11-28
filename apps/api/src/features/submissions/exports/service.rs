@@ -155,11 +155,14 @@ async fn build_sources_archive_file(
             "Async source export is limited to 2 GiB",
         ));
     }
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| AppError::internal("create source export temporary file", error))?;
+    // The blocking open happens off the async runtime (P3-010).
+    let staging_path = path.clone();
+    let file = tokio::task::spawn_blocking(move || {
+        OpenOptions::new().write(true).create_new(true).open(&staging_path)
+    })
+    .await
+    .map_err(|error| AppError::internal("join source export file task", error))?
+    .map_err(|error| AppError::internal("create source export temporary file", error))?;
     let mut writer = ZipWriter::new(file);
     let mut entries = Vec::with_capacity(rows.len());
     for row in &rows {

@@ -264,6 +264,12 @@ export interface ProblemTestdataVersionResponse {
   active: boolean;
 }
 
+/** Paginated testdata version history (P3-039): hasMore reports a longer one. */
+export interface ProblemTestdataVersionsResponse {
+  items: ProblemTestdataVersionResponse[];
+  hasMore: boolean;
+}
+
 export interface RejudgeResponse {
   submissionId: number;
   previousJudgementId: string;
