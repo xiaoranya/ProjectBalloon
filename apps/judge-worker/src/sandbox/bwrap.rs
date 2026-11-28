@@ -34,10 +34,10 @@ use crate::sandbox::{
     cgroup::CgroupManager,
     effective_time_limit,
     fs::{
-        copy_regular_source_no_follow, create_private_dir, nonempty,
-        read_regular_file_no_follow_bounded, read_regular_output_no_follow, remove_dir_if_present,
-        remove_file_if_present, set_executable_file_permissions, set_private_file_permissions,
-        truncate_log, with_path_context,
+        JobDirGuard, copy_regular_source_no_follow, create_private_dir, nonempty,
+        read_regular_file_no_follow_bounded, read_regular_output_no_follow, remove_file_if_present,
+        set_executable_file_permissions, set_private_file_permissions, truncate_log,
+        with_path_context,
     },
     language::LanguageConfig,
     metrics::extract_gnu_time_metrics,
@@ -50,7 +50,32 @@ use crate::sandbox::{
 
 /// Host directories bound read-only into every sandbox. Merged-usr layouts
 /// (`/bin -> /usr/bin` and friends) are fine: bwrap binds the resolved target.
-const HOST_BIND_CANDIDATES: [&str; 6] = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64"];
+/// `/etc` is deliberately absent: it carries host secrets (shadow, SSH keys,
+/// service configs) and is whitelisted entry by entry instead (P3-078).
+const HOST_BIND_CANDIDATES: [&str; 5] = ["/usr", "/bin", "/sbin", "/lib", "/lib64"];
+
+/// `/etc` entries the toolchains legitimately read. Each is bound only when
+/// it exists, so distributions that keep a piece elsewhere simply skip it:
+/// - `alternatives` is the Debian/Ubuntu symlink layer behind gcc/javac/…,
+/// - `java` carries JVM runtime configuration,
+/// - the `ld.so` trio drives the dynamic loader (multiarch lookup needs the
+///   cache; without it binaries may fail to find their libraries),
+/// - `passwd`/`group`/`nsswitch.conf` answer identity lookups for the mapped
+///   sandbox user,
+/// - `localtime`/`resolv.conf` keep date formatting and (unused, network is
+///   unshared) resolver stubs working.
+const HOST_ETC_BIND_CANDIDATES: [&str; 10] = [
+    "/etc/alternatives",
+    "/etc/java",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/localtime",
+    "/etc/nsswitch.conf",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/resolv.conf",
+];
 
 /// Toolchain binaries the host must provide for every judge language.
 const TOOLCHAIN_BINARIES: [&str; 7] = ["gcc", "g++", "javac", "python3", "go", "rustc", "sh"];
@@ -61,6 +86,11 @@ const SANDBOX_TIME_TOOL: &str = "/work/.pb-time";
 
 /// `PATH` set inside the sandbox after `--clearenv`.
 const SANDBOX_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Size cap of the sandbox `/tmp` tmpfs. Matches the container backend's
+/// documented 64 MiB scratch (see `LanguageConfig::compile_env`): tmpfs pages
+/// are host RAM, so an uncapped /tmp lets one action pin the worker (P3-081).
+const SANDBOX_TMPFS_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bound for the one-shot probes (`bwrap --version`, namespace smoke test).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -103,6 +133,8 @@ pub struct BubblewrapSandbox {
     /// post-hoc checks only). Never `None` when `cgroup_required` was set.
     cgroup: Option<CgroupManager>,
     host_binds: Vec<&'static str>,
+    /// The `/etc` subset bound read-only into every sandbox (P3-078).
+    etc_binds: Vec<&'static str>,
 }
 
 /// One sandbox action's observable outcome, shaped like the container
@@ -156,12 +188,17 @@ impl BubblewrapSandbox {
             .into_iter()
             .filter(|directory| Path::new(directory).symlink_metadata().is_ok())
             .collect();
+        let etc_binds = HOST_ETC_BIND_CANDIDATES
+            .into_iter()
+            .filter(|path| Path::new(path).symlink_metadata().is_ok())
+            .collect();
         Ok(Self {
             cache_dir: config.cache_dir,
             bwrap_path: config.bwrap_path,
             gnu_time_path: config.gnu_time_path,
             cgroup,
             host_binds,
+            etc_binds,
         })
     }
 
@@ -229,10 +266,13 @@ impl BubblewrapSandbox {
         }
 
         for tool in TOOLCHAIN_BINARIES {
-            if resolve_in_path(tool).is_none() {
+            // Resolution follows the sandbox's fixed PATH, not the worker's:
+            // a binary found elsewhere would pass this check yet never run
+            // inside (P3-074).
+            if resolve_in_sandbox_path(tool, &self.host_binds).is_none() {
                 return Err(SandboxError::Api(format!(
-                    "host toolchain binary {tool} not found on PATH (the bubblewrap backend \
-                     uses the host toolchain)"
+                    "toolchain binary {tool} not found under the sandbox PATH {SANDBOX_PATH} \
+                     (the bubblewrap backend uses the host toolchain through read-only binds)"
                 )));
             }
         }
@@ -249,6 +289,57 @@ impl BubblewrapSandbox {
                  rlimits and post-hoc GNU-time checks only"
             );
         }
+        self.preflight_bind_set().await
+    }
+
+    /// Runs a real binary through the exact argument vector every action
+    /// uses, so a broken bind set (a whitelisted `/etc` entry a distribution
+    /// keeps elsewhere, a missing loader cache, …) fails the preflight
+    /// instead of the first submission of a contest.
+    async fn preflight_bind_set(&self) -> Result<(), SandboxError> {
+        let mut args = self.base_args();
+        args.push("--".into());
+        args.push("/bin/sh".into());
+        args.push("-c".into());
+        args.push(
+            "gcc --version >/dev/null && g++ --version >/dev/null && javac -version >/dev/null \
+             && python3 -V >/dev/null && go version >/dev/null && rustc --version >/dev/null \
+             && echo pb-bwrap-args-ok"
+                .into(),
+        );
+        let probe = tokio::time::timeout(
+            PROBE_TIMEOUT,
+            Command::new(&self.bwrap_path)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env_clear()
+                .output(),
+        )
+        .await;
+        match probe {
+            Ok(Ok(output))
+                if output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).trim() == "pb-bwrap-args-ok" => {}
+            Ok(Ok(output)) => {
+                return Err(SandboxError::Api(format!(
+                    "sandbox bind-set probe failed (exit {:?}): {}",
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            Ok(Err(error)) => {
+                return Err(SandboxError::Api(format!(
+                    "sandbox bind-set probe could not start: {error}"
+                )));
+            }
+            Err(_) => {
+                return Err(SandboxError::Api(
+                    "timed out running the sandbox bind-set probe".to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -260,22 +351,30 @@ impl BubblewrapSandbox {
         interactor: Option<&[u8]>,
     ) -> Result<SandboxJudgement, SandboxError> {
         let job_dir = self.cache_dir.join("jobs").join(task.judgement_id.to_string());
-        remove_dir_if_present(&job_dir).await?;
-        create_private_dir(&job_dir).await?;
-        let result = self.judge_in_dir(task, source, archive, interactor, &job_dir).await;
-        let cleanup = remove_dir_if_present(&job_dir).await;
-        match (result, cleanup) {
-            (Ok(judgement), Ok(())) => Ok(judgement),
-            (Err(error), _) => Err(error),
-            // A finished judgement is never re-run over cleanup trouble: the
-            // leftover directory is reclaimed by the orphan sweeper.
-            (Ok(judgement), Err(error)) => {
-                warn!(
-                    judgement_id = %task.judgement_id,
-                    error = %error,
-                    "job directory cleanup failed after a completed judgement; keeping the result"
-                );
+        // The guard owns the directory for the whole judgement: ordinary paths
+        // clean through the async helpers, and a panic cannot leak the tree
+        // (P3-082).
+        let guard = JobDirGuard::create(job_dir)
+            .await
+            .map_err(|error| SandboxError::Api(format!("create job directory: {error}")))?;
+        let result = self.judge_in_dir(task, source, archive, interactor, guard.path()).await;
+        match result {
+            Ok(judgement) => {
+                if let Err(error) = guard.cleanup().await {
+                    // A finished judgement is never re-run over cleanup
+                    // trouble: the leftover directory is reclaimed by the
+                    // orphan sweeper.
+                    warn!(
+                        judgement_id = %task.judgement_id,
+                        error = %error,
+                        "job directory cleanup failed after a completed judgement; keeping the result"
+                    );
+                }
                 Ok(judgement)
+            }
+            Err(error) => {
+                let _ = guard.cleanup().await;
+                Err(error)
             }
         }
     }
@@ -370,6 +469,7 @@ impl BubblewrapSandbox {
             remove_file_if_present(&actual_path).await?;
             let output_blocks = output_file_blocks(task.output_limit_kb);
             let program = language.run_command(task.memory_limit_mb);
+            let run_env = language.run_env();
             let shell = if task.judge_mode == JudgeMode::Interactive {
                 interactive_shell(
                     SANDBOX_TIME_TOOL,
@@ -384,7 +484,7 @@ impl BubblewrapSandbox {
                 .run_command(
                     &format!("{}-run", task.judgement_id),
                     &["/bin/sh".to_owned(), "-c".to_owned(), shell],
-                    &[],
+                    &run_env,
                     &work_dir,
                     interactor_path.as_deref(),
                     run_memory_bytes,
@@ -617,7 +717,7 @@ impl BubblewrapSandbox {
         if let Some(guard) = &guard {
             let pid = child_pid
                 .ok_or_else(|| SandboxError::Api("bwrap exited before cgroup attach".to_owned()))?;
-            if let Err(error) = guard.attach(pid).await {
+            if let Err(error) = guard.attach_whole_namespace(pid).await {
                 // The unbounded child must not survive a failed confinement;
                 // a kill error means it already exited on its own.
                 let _ = child.start_kill();
@@ -629,7 +729,7 @@ impl BubblewrapSandbox {
             .stderr
             .take()
             .ok_or_else(|| SandboxError::Api("bwrap stderr pipe unavailable".to_owned()))?;
-        let reader = tokio::spawn(async move { collect_bounded_stream(&mut stderr).await });
+        let mut reader = tokio::spawn(async move { collect_bounded_stream(&mut stderr).await });
 
         let deadline = tokio::time::Instant::now() + wall_limit;
         let mut timed_out = false;
@@ -654,9 +754,16 @@ impl BubblewrapSandbox {
                 .await
                 .map_err(|error| SandboxError::Api(format!("reap bwrap: {error}")))?,
         };
-        let logs = match tokio::time::timeout(Duration::from_secs(2), reader).await {
+        let logs = match tokio::time::timeout(Duration::from_secs(2), &mut reader).await {
             Ok(Ok(logs)) => logs,
-            _ => String::new(),
+            // A reaped pid-namespace cannot legitimately keep the pipe open.
+            // If the reader is still waiting after the grace period, abort it:
+            // the task drops the read end, so any survivor gets EPIPE instead
+            // of silently leaking the task and its stderr handle (P3-073).
+            _ => {
+                reader.abort();
+                String::new()
+            }
         };
         let oom_killed = match &guard {
             Some(guard) => guard.oom_kill_count().await.unwrap_or(0) > 0,
@@ -696,8 +803,10 @@ impl BubblewrapSandbox {
             "/dev".into(),
             "--proc".into(),
             "/proc".into(),
+            // tmpfs counts against host RAM, so the writable layer is capped:
+            // an unbounded /tmp lets one action pin memory (P3-081).
             "--tmpfs".into(),
-            "/tmp".into(),
+            format!("/tmp,size={SANDBOX_TMPFS_BYTES}").into(),
             "--setenv".into(),
             "PATH".into(),
             SANDBOX_PATH.into(),
@@ -715,6 +824,11 @@ impl BubblewrapSandbox {
             args.push("--ro-bind".into());
             args.push((*directory).into());
             args.push((*directory).into());
+        }
+        for path in &self.etc_binds {
+            args.push("--ro-bind".into());
+            args.push((*path).into());
+            args.push((*path).into());
         }
         args
     }
@@ -785,12 +899,20 @@ async fn collect_bounded_stream<R: AsyncRead + Unpin>(stream: &mut R) -> String 
     String::from_utf8_lossy(&logs).into_owned()
 }
 
-/// Resolves a binary name through the worker's `PATH`.
-pub(crate) fn resolve_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+/// Resolves a binary through the sandbox's fixed `PATH`, requiring the hit
+/// to live inside a read-only host bind. The worker's own PATH may point
+/// anywhere (container tooling, admin helpers), but only the bind directories
+/// exist inside the sandbox — resolving against the worker PATH would pass
+/// the preflight and fail the first run (P3-074).
+pub(crate) fn resolve_in_sandbox_path(name: &str, host_binds: &[&str]) -> Option<PathBuf> {
+    SANDBOX_PATH
+        .split(':')
+        .map(Path::new)
+        .filter_map(|directory| {
+            let candidate = directory.join(name);
+            candidate.is_file().then_some(candidate)
+        })
+        .find(|candidate| host_binds.iter().any(|bind| candidate.starts_with(bind)))
 }
 
 #[async_trait::async_trait]
@@ -822,7 +944,10 @@ fn output_file_blocks(output_limit_kb: i32) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code_of, output_file_blocks, resolve_in_path};
+    use super::{
+        HOST_ETC_BIND_CANDIDATES, exit_code_of, output_file_blocks, resolve_in_sandbox_path,
+    };
+    use std::path::PathBuf;
 
     #[test]
     fn output_blocks_convert_kib_to_512_byte_blocks() {
@@ -847,8 +972,53 @@ mod tests {
     }
 
     #[test]
-    fn path_resolution_finds_present_binaries_only() {
-        assert!(resolve_in_path("sh").is_some());
-        assert!(resolve_in_path("pb-definitely-missing-tool").is_none());
+    fn sandbox_path_resolution_finds_bound_binaries_only() {
+        let binds = ["/usr", "/bin", "/sbin", "/lib", "/lib64"];
+        assert!(resolve_in_sandbox_path("sh", &binds).is_some());
+        assert!(resolve_in_sandbox_path("pb-definitely-missing-tool", &binds).is_none());
+        // A hit only counts when it lives inside a bound directory.
+        assert!(resolve_in_sandbox_path("sh", &["/nonexistent-bind"]).is_none());
+    }
+
+    #[test]
+    fn etc_whitelist_carries_no_secret_files() {
+        for path in HOST_ETC_BIND_CANDIDATES {
+            let lower = path.to_ascii_lowercase();
+            for secret in ["shadow", "ssh", "gpg", "sudoers", "private"] {
+                assert!(
+                    !lower.contains(secret),
+                    "{path} must not smuggle {secret} into the sandbox"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn base_args_whitelist_etc_and_cap_the_tmpfs() {
+        let sandbox = super::BubblewrapSandbox {
+            cache_dir: PathBuf::from("/tmp/pb-test-cache"),
+            bwrap_path: PathBuf::from("/usr/bin/bwrap"),
+            gnu_time_path: PathBuf::from("/usr/bin/time"),
+            cgroup: None,
+            host_binds: vec!["/usr"],
+            etc_binds: vec!["/etc/alternatives", "/etc/ld.so.cache"],
+        };
+        let args: Vec<String> =
+            sandbox.base_args().into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let text = args.join("\u{1}");
+        // The whole host /etc must never reappear (P3-078).
+        assert!(!text.contains("--ro-bind\u{1}/etc\u{1}/etc"));
+        for entry in ["/etc/alternatives", "/etc/ld.so.cache"] {
+            assert!(
+                text.contains(&format!("--ro-bind\u{1}{entry}\u{1}{entry}")),
+                "{entry} must be bound read-only"
+            );
+        }
+        // The scratch tmpfs is size-capped (P3-081).
+        assert!(text.contains(&format!("--tmpfs\u{1}/tmp,size={}", super::SANDBOX_TMPFS_BYTES)));
+        // The isolation skeleton stays intact.
+        for flag in ["--unshare-all", "--die-with-parent", "--cap-drop"] {
+            assert!(args.iter().any(|arg| arg == flag), "{flag} must stay");
+        }
     }
 }

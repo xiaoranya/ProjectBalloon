@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 pub(super) fn read_regular_output_no_follow(
@@ -221,6 +221,45 @@ pub(super) async fn remove_dir_if_present(path: &Path) -> Result<(), std::io::Er
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(with_path_context(error, "remove job directory", path)),
+    }
+}
+
+/// RAII owner of a fresh private job directory (P3-082). Construction resets
+/// and creates the directory; [`JobDirGuard::cleanup`] removes it through the
+/// async helpers on every ordinary path, and a drop without a successful
+/// cleanup (panics, early returns that bypass the await) falls back to a
+/// synchronous best-effort removal so the directory cannot linger until the
+/// orphan sweep.
+pub(super) struct JobDirGuard {
+    path: PathBuf,
+    cleaned: bool,
+}
+
+impl JobDirGuard {
+    pub(super) async fn create(path: PathBuf) -> Result<Self, std::io::Error> {
+        remove_dir_if_present(&path).await?;
+        create_private_dir(&path).await?;
+        Ok(Self { path, cleaned: false })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes the directory; repeated failures leave the Drop fallback armed.
+    pub(super) async fn cleanup(mut self) -> Result<(), std::io::Error> {
+        let result = remove_dir_if_present(&self.path).await;
+        self.cleaned = result.is_ok();
+        result
+    }
+}
+
+impl Drop for JobDirGuard {
+    fn drop(&mut self) {
+        if self.cleaned {
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
