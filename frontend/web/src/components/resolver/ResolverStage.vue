@@ -55,7 +55,7 @@ import type { ResolverPublicRun } from '../../api/resolver';
 import { useI18n } from '../../i18n';
 
 const props = withDefaults(
-  defineProps<{ run: ResolverPublicRun | null; errorMessage?: string }>(),
+  defineProps<{ run?: ResolverPublicRun | null; errorMessage?: string }>(),
   { run: null, errorMessage: '' },
 );
 const { t } = useI18n();

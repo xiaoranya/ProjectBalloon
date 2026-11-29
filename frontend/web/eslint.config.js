@@ -10,13 +10,28 @@ export default tseslint.config(
       'dist/**',
       'coverage/**',
       'node_modules/**',
+      // Generated contract mirror and unplugin manifests (P3-086).
+      'src/api/types.generated.ts',
       'src/types/auto-imports.d.ts',
       'src/types/components.d.ts',
     ],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
-  ...pluginVue.configs['flat/essential'],
+  // flat/recommended pulls in the readability/hygiene rules the old
+  // flat/essential preset skipped (P3-086). vue/no-v-html stays at error: the
+  // four statement/editorial bodies are HTML rendered by the API through
+  // ammonia (`problems::markdown::render_safe`), so each site carries its own
+  // disable comment instead of a blanket opt-out.
+  ...pluginVue.configs['flat/recommended'],
+  {
+    files: ['**/*.vue'],
+    rules: {
+      // Escalate the preset's warning: a new v-html must be a conscious
+      // decision with its trust boundary spelled out (P3-086).
+      'vue/no-v-html': 'error',
+    },
+  },
   {
     files: ['**/*.{js,mjs,ts,vue}'],
     languageOptions: {

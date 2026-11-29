@@ -23,7 +23,7 @@
           ><ElButton :loading="loading" @click="load">{{ t('刷新') }}</ElButton></ElSpace
         >
       </div>
-      <ElTable :data="page.content" v-loading="loading" row-key="id" @row-click="open">
+      <ElTable v-loading="loading" :data="page.content" row-key="id" @row-click="open">
         <ElTableColumn prop="slug" :label="t('编号')" width="150" /><ElTableColumn
           prop="title"
           :label="t('题目')"
@@ -49,12 +49,15 @@
           @current-change="load"
         />
       </ElRow>
+      <!-- eslint-disable vue/no-v-html -- statement HTML is rendered and
+        ammonia-sanitized by the API (render_safe); no client-side trust here. -->
       <ElDrawer v-model="drawer" :title="selected?.title" size="min(760px, 92vw)"
         ><div
           v-if="selected"
           class="statement"
           v-html="selected.statement || `<p>${t('暂无题面')}</p>`"
       /></ElDrawer>
+      <!-- eslint-enable vue/no-v-html -->
     </el-main>
   </el-container>
 </template>

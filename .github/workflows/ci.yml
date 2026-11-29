@@ -342,6 +342,15 @@ jobs:
       - run: npm run format:check
       - run: npm test -- --run
       - run: npm run openapi:diff -- --check
+      - name: Check the committed contract mirror is fresh
+        # src/api/types.generated.ts has no runtime importer — it is the typed
+        # mirror openapi-diff.mjs and editors read. The rust job already proves
+        # docs/api/openapi.runtime.json is fresh, so regenerating from it here
+        # pins the mirror to the committed contract instead of letting 15k
+        # lines drift silently (P3-085).
+        run: |
+          npm run openapi:gen
+          git diff --exit-code -- src/api/types.generated.ts docs/api/openapi.runtime.json
       - run: npm run build
 
   npm-audit:

@@ -69,7 +69,7 @@
 import { reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { FormInstance, FormRules } from 'element-plus';
-import { Lock, User } from '@element-plus/icons-vue';
+import { DataAnalysis, Lock, User } from '@element-plus/icons-vue';
 import { getErrorMessage } from '../api/client';
 import { homeForUser } from '../auth/access';
 import { useSession } from '../auth/session';

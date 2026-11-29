@@ -11,15 +11,34 @@ import 'monaco-editor/languages/definitions/go/register';
 import 'monaco-editor/languages/definitions/rust/register';
 import 'monaco-editor/languages/definitions/python/register';
 import 'monaco-editor/languages/definitions/markdown/register';
-import 'monaco-editor/language/json/monaco.contribution.js';
 import 'monaco-editor/editor/contrib/suggest/browser/suggestController.js';
 import editorWorker from 'monaco-editor/editor/editor.worker.js?worker';
-import jsonWorker from 'monaco-editor/language/json/json.worker.js?worker';
 import { registerCompletionProviders } from './monacoCompletion';
+
+// The JSON language service and its worker only load when an editor is
+// actually created for JSON (the team-import preview); every other language
+// runs on the base editor worker. Shipping both unconditionally put ~1.5 MB
+// behind every code editor (P3-084).
+type WorkerFactory = () => Worker;
+let jsonWorkerFactory: WorkerFactory | null = null;
+let jsonLanguageLoading: Promise<void> | null = null;
+
+async function ensureJsonLanguage(): Promise<void> {
+  if (jsonWorkerFactory) return;
+  jsonLanguageLoading ??= (async () => {
+    const [, workerModule] = await Promise.all([
+      import('monaco-editor/language/json/monaco.contribution.js'),
+      import('monaco-editor/language/json/json.worker.js?worker'),
+    ]);
+    jsonWorkerFactory = () => new workerModule.default();
+    jsonLanguageLoading = null;
+  })();
+  await jsonLanguageLoading;
+}
 
 self.MonacoEnvironment = {
   getWorker(_moduleId: string, label: string): Worker {
-    if (label === 'json') return new jsonWorker();
+    if (label === 'json' && jsonWorkerFactory) return jsonWorkerFactory();
     return new editorWorker();
   },
 };
@@ -52,9 +71,12 @@ function languageId(language: string): string {
   return 'cpp';
 }
 
-onMounted(() => {
+onMounted(async () => {
   if (!host.value) return;
   registerCompletionProviders();
+  if (languageId(props.language) === 'json') {
+    await ensureJsonLanguage();
+  }
   editor = monaco.editor.create(host.value, {
     value: props.modelValue,
     language: languageId(props.language),
@@ -97,7 +119,8 @@ watch(
 
 watch(
   () => props.language,
-  (language) => {
+  async (language) => {
+    if (languageId(language) === 'json') await ensureJsonLanguage();
     const model = editor?.getModel();
     if (model) monaco.editor.setModelLanguage(model, languageId(language));
   },

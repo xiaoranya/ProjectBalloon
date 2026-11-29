@@ -38,6 +38,7 @@ import {
 } from '../realtime/contest-events';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
+import { DEFAULT_DISPLAY_FONT } from '../utils/display-font';
 const { t } = useI18n();
 
 const route = useRoute();
@@ -79,7 +80,7 @@ const liveStyle = computed(() => ({
     '#22c55e',
   '--custom-background': presentation.value?.config.customBackgroundColor || '#07111f',
   '--custom-foreground': presentation.value?.config.customForegroundColor || '#fff',
-  '--custom-font': presentation.value?.config.customFontFamily || 'Inter',
+  '--custom-font': presentation.value?.config.customFontFamily || DEFAULT_DISPLAY_FONT,
 }));
 
 // Stale-response guard: only the newest load may commit state.

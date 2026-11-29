@@ -5,7 +5,7 @@
   flex-direction: column;
   color: #f8fafc;
   background: #0b1220;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: ui-sans-serif, system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
 .resolver-display-header {
@@ -344,7 +344,8 @@
 
 .award-display-category h1 {
   margin: 16px 0 12px;
-  font-family: Georgia, 'Noto Serif SC', serif;
+  font-family:
+    Georgia, 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
   font-size: clamp(48px, 6.5vw, 108px);
   line-height: 1;
   text-shadow: 0 12px 40px rgb(0 0 0 / 45%);
@@ -460,7 +461,8 @@
 
 .award-display-message h1 {
   margin: 24px 0;
-  font-family: Georgia, 'Noto Serif SC', serif;
+  font-family:
+    Georgia, 'Songti SC', STSong, SimSun, 'Noto Serif CJK SC', 'Source Han Serif SC', serif;
   font-size: clamp(52px, 8vw, 124px);
 }
 

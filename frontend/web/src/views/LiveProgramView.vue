@@ -120,6 +120,7 @@ import {
 } from '../realtime/contest-events';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
+import { DEFAULT_DISPLAY_FONT } from '../utils/display-font';
 const { t } = useI18n();
 
 const route = useRoute();
@@ -183,7 +184,7 @@ const liveStyle = computed(() => ({
   '--custom-background': presentation.value?.config.customBackgroundColor || '#07111f',
   '--custom-foreground': presentation.value?.config.customForegroundColor || '#fff',
   '--custom-accent': presentation.value?.config.customAccentColor || undefined,
-  '--custom-font': presentation.value?.config.customFontFamily || 'Inter',
+  '--custom-font': presentation.value?.config.customFontFamily || DEFAULT_DISPLAY_FONT,
 }));
 const showBrand = computed(
   () =>

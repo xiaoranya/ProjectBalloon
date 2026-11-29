@@ -56,13 +56,13 @@
           />
         </ElTabPane>
         <ElTabPane :label="t('队伍分配')" name="teams">
-          <TeamsTab :contest-id="contestId" :teams="teams" v-model:contest-teams="contestTeams" />
+          <TeamsTab v-model:contest-teams="contestTeams" :contest-id="contestId" :teams="teams" />
         </ElTabPane>
         <ElTabPane :label="t('题目分配')" name="problems">
           <ProblemsTab
+            v-model:contest-problems="contestProblems"
             :contest-id="contestId"
             :problems="problems"
-            v-model:contest-problems="contestProblems"
             :scoring-mode="scoringMode"
             :can-edit-problem-configuration="canEditProblemConfiguration"
           />

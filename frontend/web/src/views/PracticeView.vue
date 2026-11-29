@@ -78,7 +78,10 @@
                 /><ElButton @click="openEditorial">{{ t('题解') }}</ElButton>
               </div>
             </div>
+            <!-- eslint-disable vue/no-v-html -- practice statements and
+              editorials arrive as API-rendered, ammonia-sanitized HTML. -->
             <article class="statement" v-html="selected.statement || `<p>${t('暂无题面')}</p>`" />
+            <!-- eslint-enable vue/no-v-html -->
             <div class="submit-panel">
               <div class="submit-toolbar">
                 <ElSelect v-model="language" style="width: 140px"
@@ -135,12 +138,15 @@
           </ElTableColumn>
         </ElTable>
       </section>
+      <!-- eslint-disable vue/no-v-html -- editorial bodyHtml is rendered and
+        sanitized server-side (render_safe_statement). -->
       <ElDrawer
         v-model="editorialVisible"
         :title="editorial?.title || t('题解')"
         size="min(760px,92vw)"
         ><article v-if="editorial" class="statement" v-html="editorial.bodyHtml"
       /></ElDrawer>
+      <!-- eslint-enable vue/no-v-html -->
       <ElDrawer v-model="submissionVisible" :title="t('提交详情')" size="min(860px,94vw)"
         ><div v-if="submissionDetail" class="submission-detail">
           <ElDescriptions :column="2" border

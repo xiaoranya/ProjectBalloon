@@ -11,7 +11,7 @@ const props = withDefaults(
     serverTime?: string | null;
     locale?: 'en' | 'zh-CN';
   }>(),
-  { serverTime: null },
+  { serverTime: null, locale: 'zh-CN' },
 );
 
 const now = ref(Date.now());

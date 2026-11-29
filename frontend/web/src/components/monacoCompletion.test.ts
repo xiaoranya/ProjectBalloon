@@ -49,14 +49,17 @@ function providersByLanguage(): Map<string, CapturedProvider> {
 
 function fakeModel(
   text: string,
-  word: { startColumn: number; endColumn: number },
+  word: monaco.editor.IWordAtPosition,
   typed: string,
 ): monaco.editor.ITextModel {
-  return {
+  // The provider only touches the three members above; a Partial plus one
+  // structural cast keeps the test honest about what it stubs (P3-088).
+  const stub: Partial<monaco.editor.ITextModel> = {
     getValue: () => text,
     getWordUntilPosition: () => word,
     getValueInRange: () => typed,
-  } as unknown as monaco.editor.ITextModel;
+  };
+  return stub as monaco.editor.ITextModel;
 }
 
 const cursorAt = { lineNumber: 3, column: 6 } as monaco.Position;
@@ -91,22 +94,40 @@ describe('registerCompletionProviders', () => {
 
     const cpp = providers
       .get('cpp')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
     const c = providers
       .get('c')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
     const java = providers
       .get('java')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
     const python = providers
       .get('python')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
     const go = providers
       .get('go')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
     const rust = providers
       .get('rust')!
-      .provideCompletionItems(fakeModel('', { startColumn: 1, endColumn: 1 }, ''), cursorAt);
+      .provideCompletionItems(
+        fakeModel('', { word: '', startColumn: 1, endColumn: 1 }, ''),
+        cursorAt,
+      );
 
     const labels = (result: { suggestions: Array<{ label: string; kind: number }> }) =>
       result.suggestions.filter((s) => s.kind !== monacoStubs.Variable).map((s) => s.label);
@@ -131,7 +152,7 @@ describe('provideCompletionItems', () => {
   it('returns snippets first, then unique document words of usable length', () => {
     const model = fakeModel(
       'int memo_table; memo_table repeated for x\nunique_name',
-      { startColumn: 1, endColumn: 1 },
+      { word: 'mem', startColumn: 1, endColumn: 1 },
       '',
     );
 
@@ -146,8 +167,7 @@ describe('provideCompletionItems', () => {
   });
 
   it('renders snippets with the insert-as-snippet rule and the typed range', () => {
-    const range = { startColumn: 1, endColumn: 4 };
-    const model = fakeModel('int main', range, 'int');
+    const model = fakeModel('int main', { word: 'int', startColumn: 1, endColumn: 4 }, 'int');
     const { suggestions } = cpp.provideCompletionItems(model, cursorAt);
 
     const main = suggestions.find((s) => s.label === 'main')!;
@@ -159,7 +179,7 @@ describe('provideCompletionItems', () => {
   it('drops the typed word, snippet labels, and single characters from document words', () => {
     const model = fakeModel(
       'int typed_word constexpr a for',
-      { startColumn: 15, endColumn: 24 },
+      { word: 'typed_word', startColumn: 15, endColumn: 24 },
       'typed_word',
     );
 
@@ -171,7 +191,7 @@ describe('provideCompletionItems', () => {
   });
 
   it('inserts at the cursor when there is no partial word', () => {
-    const model = fakeModel('plain', { startColumn: 6, endColumn: 6 }, '');
+    const model = fakeModel('plain', { word: 'plain', startColumn: 6, endColumn: 6 }, '');
     cpp.provideCompletionItems(model, cursorAt);
     const range = (
       cpp.provideCompletionItems(model, cursorAt) as unknown as {
@@ -184,7 +204,7 @@ describe('provideCompletionItems', () => {
 
   it('caps document words at three hundred entries', () => {
     const manyWords = Array.from({ length: 350 }, (_, index) => `word_${index}`).join(' ');
-    const model = fakeModel(manyWords, { startColumn: 1, endColumn: 1 }, '');
+    const model = fakeModel(manyWords, { word: '', startColumn: 1, endColumn: 1 }, '');
 
     const { suggestions } = cpp.provideCompletionItems(model, cursorAt);
     const snippetCount = suggestions.filter((s) => s.kind !== monacoStubs.Variable).length;
