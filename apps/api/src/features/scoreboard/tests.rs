@@ -444,6 +444,110 @@ fn same_second_ties_use_team_name_for_rank_and_team_id_for_first_blood() {
     assert!(board.rows[1].problems[0].first_blood);
 }
 
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn first_blood_skips_a_star_team_that_solved_first(pool: PgPool) {
+    // Docs: "First Blood is tracked per problem for official non-star teams
+    // only." A STAR team can solve earliest and still must not take the honour —
+    // the official team that solves later owns it (P1-25 kept as a gate).
+    let now = OffsetDateTime::now_utc();
+    let start_at = now - Duration::hours(2);
+    let contest_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        INSERT INTO contests (name, status, visibility, start_at)
+        VALUES ('Star First Blood', 'RUNNING', 'PRIVATE', $1)
+        RETURNING id
+        "#,
+    )
+    .bind(start_at)
+    .fetch_one(&pool)
+    .await
+    .expect("insert contest");
+    let problem_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO problems (slug, title) VALUES ('fb-star', 'First Blood Star') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert problem");
+    sqlx::query(
+        "INSERT INTO contest_problems (contest_id, problem_id, alias, display_order) VALUES ($1, $2, 'A', 1)",
+    )
+    .bind(contest_id)
+    .bind(problem_id)
+    .execute(&pool)
+    .await
+    .expect("assign problem");
+    let mut teams = Vec::new();
+    for (name, participation_type) in [("Star Team", "STAR"), ("Official Team", "OFFICIAL")] {
+        let team_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO teams (name, school) VALUES ($1, 'XCPC University') RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+        .expect("insert team");
+        sqlx::query(
+            "INSERT INTO contest_teams (contest_id, team_id, participation_type) VALUES ($1, $2, $3)",
+        )
+        .bind(contest_id)
+        .bind(team_id)
+        .bind(participation_type)
+        .execute(&pool)
+        .await
+        .expect("roster team");
+        teams.push(team_id);
+    }
+    // The STAR team solves ten minutes before the official team.
+    insert_scored_submission(
+        &pool,
+        contest_id,
+        problem_id,
+        teams[0],
+        start_at + Duration::minutes(10),
+        "ACCEPTED",
+    )
+    .await;
+    insert_scored_submission(
+        &pool,
+        contest_id,
+        problem_id,
+        teams[1],
+        start_at + Duration::minutes(20),
+        "ACCEPTED",
+    )
+    .await;
+    let mut transaction = pool.begin().await.expect("begin projection transaction");
+    rebuild_cell(&mut transaction, contest_id, teams[0], problem_id)
+        .await
+        .expect("project star team");
+    rebuild_cell(&mut transaction, contest_id, teams[1], problem_id)
+        .await
+        .expect("project official team");
+    transaction.commit().await.expect("commit projections");
+
+    let board = ScoreboardService::new(pool.clone())
+        .public(contest_id, ValidatedScoreboardQuery { group_name: None, participation_type: None })
+        .await
+        .expect("load public board");
+    assert_eq!(
+        board.problems[0].first_blood_team_id,
+        Some(teams[1]),
+        "the official team owns first blood even though the star team solved first"
+    );
+    let star_row =
+        board.rows.iter().find(|row| row.team_id == teams[0]).expect("star row stays on the board");
+    assert!(
+        !star_row.problems[0].first_blood,
+        "a star team must never carry the first-blood marker"
+    );
+    let official_row = board
+        .rows
+        .iter()
+        .find(|row| row.team_id == teams[1])
+        .expect("official row stays on the board");
+    assert!(official_row.problems[0].first_blood);
+}
+
 async fn insert_scored_submission(
     pool: &PgPool,
     contest_id: i64,

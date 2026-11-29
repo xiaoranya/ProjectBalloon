@@ -108,6 +108,34 @@ const SANDBOX_MAX_PROCESSES: u64 = 64;
 /// budget; it only stops runaway allocation.
 const SANDBOX_MIN_ADDRESS_SPACE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// The `--rlimit` flags of one action. The cgroup is the primary control, but
+/// it is optional (`JUDGE_CGROUP_BASE` may be absent and
+/// `JUDGE_CGROUP_REQUIRED=false` allows a degraded start) and ADR-003 promises
+/// rlimits in that mode — without them only the wall clock bounded a fork
+/// bomb, an unbounded allocation or a full disk. RLIMIT_AS is deliberately
+/// generous (JVM/Go reserve large address-space arenas) and only catches
+/// runaway growth. Kept as its own function so the ADR-003 invariant is
+/// asserted by a unit test instead of only by reading `run_command`.
+fn rlimit_args(memory_bytes: i64, wall_limit: Duration, file_size_bytes: u64) -> Vec<String> {
+    let address_space = u64::try_from(memory_bytes)
+        .unwrap_or(0)
+        .saturating_mul(4)
+        .max(SANDBOX_MIN_ADDRESS_SPACE_BYTES);
+    let cpu_seconds = wall_limit.as_secs().saturating_add(1).max(1);
+    let mut args = Vec::new();
+    for (resource, value) in [
+        ("nproc", SANDBOX_MAX_PROCESSES.to_string()),
+        ("as", address_space.to_string()),
+        ("cpu", cpu_seconds.to_string()),
+        ("fsize", file_size_bytes.max(1).to_string()),
+    ] {
+        args.push("--rlimit".to_owned());
+        args.push(resource.to_owned());
+        args.push(value);
+    }
+    args
+}
+
 #[derive(Debug, Clone)]
 pub struct BubblewrapSandboxConfig {
     pub cache_dir: PathBuf,
@@ -642,30 +670,9 @@ impl BubblewrapSandbox {
             None => None,
         };
         let mut args = self.base_args();
-        // Hard resource limits for this action. The cgroup is the primary
-        // control, but it is optional (`JUDGE_CGROUP_BASE` may be absent and
-        // `JUDGE_CGROUP_REQUIRED=false` allows a degraded start) and ADR-003
-        // promises rlimits in that mode — which did not exist at all: only the
-        // wall clock bounded a fork bomb, an unbounded allocation or a full
-        // disk. RLIMIT_AS is deliberately generous (JVM/Go reserve large
-        // address-space arenas) and only catches runaway growth.
-        let address_space = u64::try_from(memory_bytes)
-            .unwrap_or(0)
-            .saturating_mul(4)
-            .max(SANDBOX_MIN_ADDRESS_SPACE_BYTES);
-        let cpu_seconds = wall_limit.as_secs().saturating_add(1).max(1);
-        args.push("--rlimit".into());
-        args.push("nproc".into());
-        args.push(SANDBOX_MAX_PROCESSES.to_string().into());
-        args.push("--rlimit".into());
-        args.push("as".into());
-        args.push(address_space.to_string().into());
-        args.push("--rlimit".into());
-        args.push("cpu".into());
-        args.push(cpu_seconds.to_string().into());
-        args.push("--rlimit".into());
-        args.push("fsize".into());
-        args.push(file_size_bytes.max(1).to_string().into());
+        for limit in rlimit_args(memory_bytes, wall_limit, file_size_bytes) {
+            args.push(limit.into());
+        }
         for entry in env {
             let Some((name, value)) = entry.split_once('=') else {
                 return Err(SandboxError::Api(format!(
@@ -945,9 +952,33 @@ fn output_file_blocks(output_limit_kb: i32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOST_ETC_BIND_CANDIDATES, exit_code_of, output_file_blocks, resolve_in_sandbox_path,
+        HOST_ETC_BIND_CANDIDATES, SANDBOX_MAX_PROCESSES, exit_code_of, output_file_blocks,
+        resolve_in_sandbox_path, rlimit_args,
     };
     use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn rlimit_flags_cover_processes_address_space_cpu_and_file_size() {
+        // ADR-003: when cgroup delegation is unavailable the backend degrades to
+        // rlimit enforcement, so every dimension the cgroup would cap must also
+        // appear as a --rlimit flag on the bwrap command line.
+        let args = rlimit_args(512 * 1024 * 1024, Duration::from_secs(9), 16 * 1024 * 1024);
+        let joined = args.join(" ");
+        assert!(joined.contains(&format!("--rlimit nproc {SANDBOX_MAX_PROCESSES}")));
+        // RLIMIT_AS keeps the 4x headroom over the memory budget.
+        assert!(joined.contains("--rlimit as 2147483648"), "{joined}");
+        // RLIMIT_CPU is the wall clock plus one second of slack.
+        assert!(joined.contains("--rlimit cpu 10"), "{joined}");
+        assert!(joined.contains("--rlimit fsize 16777216"), "{joined}");
+
+        // An absurdly small memory budget still yields the address-space floor,
+        // and a zero file-size budget never becomes "no files at all".
+        let tiny = rlimit_args(1, Duration::from_millis(1), 0).join(" ");
+        assert!(tiny.contains("--rlimit as 2147483648"), "{tiny}");
+        assert!(tiny.contains("--rlimit cpu 1"), "{tiny}");
+        assert!(tiny.contains("--rlimit fsize 1"), "{tiny}");
+    }
 
     #[test]
     fn output_blocks_convert_kib_to_512_byte_blocks() {

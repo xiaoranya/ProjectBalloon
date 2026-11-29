@@ -982,9 +982,22 @@ mod tests {
     use crate::heartbeat::WorkerActivity;
     use crate::rabbit::{
         DeliveryOutcome, InFlightTasks, JudgeTaskHandler, RabbitJudgeWorker,
-        RabbitJudgeWorkerConfig, RabbitWorkerError, TaskFailure, retry_budget_exhausted,
-        retry_count, retry_nack_options, task_deadline, validate_handler_result,
+        RabbitJudgeWorkerConfig, RabbitWorkerError, TaskFailure, probe_broker,
+        retry_budget_exhausted, retry_count, retry_nack_options, task_deadline,
+        validate_handler_result,
     };
+
+    #[tokio::test]
+    async fn preflight_fails_when_the_broker_is_unreachable() {
+        // ADR-001: "Preflight must fail if the socket, runtime images, cache
+        // directory, S3 buckets, or RabbitMQ are unavailable." Port 1 is never a
+        // broker, so this asserts the startup probe actually contacts the broker
+        // instead of trusting configuration.
+        let error = probe_broker("amqp://127.0.0.1:1/%2f", Duration::from_secs(2))
+            .await
+            .expect_err("an unreachable broker must fail preflight");
+        assert!(error.contains("RabbitMQ"), "unexpected preflight error: {error}");
+    }
 
     #[test]
     fn retry_rejection_enters_dead_letter_flow() {

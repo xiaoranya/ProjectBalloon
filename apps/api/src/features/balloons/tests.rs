@@ -257,3 +257,101 @@ async fn first_blood_survives_cancellation_and_follows_revoked_verdicts(pool: Pg
     let again = generate(&pool, first_submission, first_team, true).await;
     assert_eq!(again, None, "an operator-cancelled decision is final");
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires PostgreSQL"]
+async fn star_balloon_never_takes_first_blood(pool: PgPool) {
+    // Docs: first blood is tracked for official non-star teams only. A STAR team
+    // that solves first still gets its balloon, but the honour waits for the
+    // first official acceptance (P1-25 kept as a gate).
+    let contest_id = sqlx::query_scalar::<_, i64>("INSERT INTO contests (name, status, visibility, start_at, freeze_at, end_at) VALUES ('Star Balloon FB', 'RUNNING', 'PRIVATE', now() - interval '2 hours', now() + interval '1 hour', now() + interval '3 hours') RETURNING id")
+        .fetch_one(&pool).await.expect("insert contest");
+    let problem_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO problems (slug, title) VALUES ('balloon-star-fb', 'Balloon Star FB') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert problem");
+    sqlx::query(
+        "INSERT INTO contest_problems (contest_id, problem_id, alias, display_order, color) VALUES ($1, $2, 'A', 1, '#00ff00')",
+    )
+    .bind(contest_id)
+    .bind(problem_id)
+    .execute(&pool)
+    .await
+    .expect("assign problem");
+    let mut teams = Vec::new();
+    for (index, participation_type) in [(1, "STAR"), (2, "OFFICIAL")] {
+        let team_id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO teams (name, seat_no) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(format!("Star FB Team {index}"))
+        .bind(format!("S0{index}"))
+        .fetch_one(&pool)
+        .await
+        .expect("insert team");
+        sqlx::query(
+            "INSERT INTO contest_teams (contest_id, team_id, participation_type) VALUES ($1, $2, $3)",
+        )
+        .bind(contest_id)
+        .bind(team_id)
+        .bind(participation_type)
+        .execute(&pool)
+        .await
+        .expect("roster team");
+        // The star team (index 1) submitted 30 minutes ago, the official 20.
+        let submitted_ago = format!("{} minutes", 40 - index * 10);
+        let submission_id = sqlx::query_scalar::<_, i64>("INSERT INTO submissions (contest_id, problem_id, team_id, language, source_object_key, source_size_bytes, source_sha256, status, verdict, submitted_at) VALUES ($1, $2, $3, 'cpp', $4, 10, $5, 'COMPLETED', 'ACCEPTED', now() - $6::interval) RETURNING id")
+            .bind(contest_id).bind(problem_id).bind(team_id)
+            .bind(format!("sources/star-fb-{index}.cpp")).bind("8".repeat(64))
+            .bind(&submitted_ago)
+            .fetch_one(&pool).await.expect("insert submission");
+        teams.push((team_id, submission_id));
+    }
+    let (star_team, star_submission) = teams[0];
+    let (official_team, official_submission) = teams[1];
+
+    let generate = |pool: &PgPool, submission_id, team_id| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.expect("begin generation");
+            let task_id = crate::features::balloons::generate_for_accepted(
+                None,
+                &mut tx,
+                submission_id,
+                contest_id,
+                team_id,
+                problem_id,
+                true,
+            )
+            .await
+            .expect("generate balloon");
+            tx.commit().await.expect("commit generation");
+            task_id
+        }
+    };
+
+    let star_task = generate(&pool, star_submission, star_team)
+        .await
+        .expect("the star team still gets its balloon");
+    let star_first_blood =
+        sqlx::query_scalar::<_, bool>("SELECT is_first_blood FROM balloon_tasks WHERE id = $1")
+            .bind(star_task)
+            .fetch_one(&pool)
+            .await
+            .expect("load star task");
+    assert!(!star_first_blood, "a star team never takes the first-blood honour");
+
+    let official_task = generate(&pool, official_submission, official_team)
+        .await
+        .expect("the official team gets its balloon");
+    let honour = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM balloon_tasks WHERE contest_id = $1 AND problem_id = $2 AND is_first_blood",
+    )
+    .bind(contest_id)
+    .bind(problem_id)
+    .fetch_one(&pool)
+    .await
+    .expect("load first blood task");
+    assert_eq!(honour, official_task, "the honour belongs to the first official acceptance");
+}
