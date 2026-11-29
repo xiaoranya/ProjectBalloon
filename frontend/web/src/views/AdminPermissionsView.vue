@@ -129,6 +129,13 @@ async function save(admin: ContestManagementScopeResponse) {
       normalized(draftScopes[admin.userId] ?? []),
     );
     const index = admins.value.findIndex((row) => row.userId === admin.userId);
+    // The row disappears when the admin's scope edit removes the last
+    // assignment; writing index -1 used to glue the response onto array index
+    // "-1" and the table kept the stale row (P3-096).
+    if (index === -1) {
+      await load();
+      return;
+    }
     admins.value[index] = updated;
     draftScopes[admin.userId] = [...updated.contestIds];
   } catch (error) {

@@ -7,7 +7,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
 const props = withDefaults(
   defineProps<{
@@ -36,6 +36,14 @@ watch(
     }, 2000);
   },
 );
+
+// The pulse timer wrote a local ref only, so an unmounted panel kept a live
+// timeout until it fired; a screen that re-mounts per scene leaked one each
+// time (P3-100).
+onBeforeUnmount(() => {
+  if (pulseTimer !== undefined) window.clearTimeout(pulseTimer);
+  pulseTimer = undefined;
+});
 </script>
 
 <style scoped>

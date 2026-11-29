@@ -58,7 +58,15 @@
             @error-message="errorMessage = $event"
           />
         </ElTabPane>
-        <ElTabPane :label="t('发布')" name="publication" :disabled="isNew" lazy>
+        <!-- The publication endpoints take SuperAdminContext, so anyone else
+             (CONTEST_MANAGE included) would only ever get a 403 here (P3-091). -->
+        <ElTabPane
+          v-if="session.isSuperAdmin.value"
+          :label="t('发布')"
+          name="publication"
+          :disabled="isNew"
+          lazy
+        >
           <PublicationPanel v-if="problem" :problem-id="problem.id" />
         </ElTabPane>
       </ElTabs>
@@ -67,7 +75,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { ArrowLeft } from '@element-plus/icons-vue';
 import { useRoute, useRouter } from 'vue-router';
 import AttachmentsTab from '../components/problem-editor/AttachmentsTab.vue';
@@ -76,6 +84,7 @@ import PublicationPanel from '../components/problem-editor/PublicationPanel.vue'
 import StatementsTab from '../components/problem-editor/StatementsTab.vue';
 import TestdataTab from '../components/problem-editor/TestdataTab.vue';
 import { adminProblemApi } from '../api/admin-problems';
+import { useSession } from '../auth/session';
 import { getErrorMessage } from '../api/client';
 import type {
   ProblemResponse,
@@ -89,6 +98,7 @@ import { numericQueryId } from '../utils/route-params';
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
+const session = useSession();
 const isNew = computed(
   () => route.params.problemId === undefined || route.params.problemId === 'new',
 );
@@ -146,6 +156,21 @@ function backToList() {
 }
 
 onMounted(loadProblem);
+
+// The router reuses this component when the operator jumps from one problem to
+// another (or from the create form to the freshly created problem), so an
+// onMounted-only load kept showing the previous problem's tabs, statements and
+// test data (P3-091).
+watch(problemId, async (next, previous) => {
+  if (next === previous) return;
+  activeTab.value = 'basic';
+  errorMessage.value = '';
+  problem.value = null;
+  statements.value = [];
+  attachments.value = [];
+  testdataVersions.value = [];
+  await loadProblem();
+});
 </script>
 
 <style scoped>

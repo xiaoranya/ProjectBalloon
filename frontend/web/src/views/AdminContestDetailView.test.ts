@@ -6,7 +6,7 @@ import { setLocale } from '../i18n';
 
 const api = vi.hoisted(() => ({
   getContest: vi.fn(),
-  listTeams: vi.fn(),
+  listAllTeams: vi.fn(),
   listContestTeams: vi.fn(),
   listAllProblems: vi.fn(),
   listContestProblems: vi.fn(),
@@ -78,7 +78,7 @@ describe('AdminContestDetailView', () => {
     elementMocks.error.mockReset();
     elementMocks.confirm.mockReset();
     api.getContest.mockResolvedValue(contest(42, 'Rust Regional'));
-    api.listTeams.mockResolvedValue({ content: [] });
+    api.listAllTeams.mockResolvedValue([]);
     api.listContestTeams.mockResolvedValue([]);
     api.listAllProblems.mockResolvedValue([]);
     api.listContestProblems.mockResolvedValue([]);

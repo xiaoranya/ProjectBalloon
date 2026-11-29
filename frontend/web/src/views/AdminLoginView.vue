@@ -72,6 +72,7 @@ import type { FormInstance, FormRules } from 'element-plus';
 import { DataAnalysis, Lock, User } from '@element-plus/icons-vue';
 import { getErrorMessage } from '../api/client';
 import { homeForUser } from '../auth/access';
+import { matchesAllowedPrefix } from '../utils/redirect';
 import { useSession } from '../auth/session';
 import { useI18n } from '../i18n';
 
@@ -127,9 +128,7 @@ async function submit() {
     permissionPrefixes.forEach(([permission, prefix]) => {
       if (user.permissions.includes(permission)) allowedPrefixes.add(prefix);
     });
-    const redirect = [...allowedPrefixes].some(
-      (prefix) => requestedRedirect === prefix || requestedRedirect.startsWith(`${prefix}/`),
-    )
+    const redirect = matchesAllowedPrefix(requestedRedirect, allowedPrefixes)
       ? requestedRedirect
       : homeForUser(user);
     await router.replace(redirect);

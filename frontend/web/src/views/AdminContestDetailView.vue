@@ -213,17 +213,17 @@ async function loadAll() {
   const request = ++generation;
   errorMessage.value = '';
   try {
-    const [contestValue, teamPage, assignedTeamPage, allProblems, assignedProblems] =
+    const [contestValue, allTeams, assignedTeamPage, allProblems, assignedProblems] =
       await Promise.all([
         adminContestApi.getContest(contestId.value),
-        adminContestApi.listTeams(),
+        adminContestApi.listAllTeams(),
         adminContestApi.listContestTeams(contestId.value),
         adminContestApi.listAllProblems(contestId.value),
         adminContestApi.listContestProblems(contestId.value),
       ]);
     if (request !== generation) return;
     contest.value = contestValue;
-    teams.value = teamPage.content;
+    teams.value = allTeams;
     contestTeams.value = assignedTeamPage;
     problems.value = allProblems;
     contestProblems.value = assignedProblems;

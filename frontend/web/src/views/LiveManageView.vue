@@ -45,7 +45,7 @@
                   :max="60" /></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('视觉模板')"
-                ><ElSelect v-model="form.template"
+                ><ElSelect v-model="templateSelection"
                   ><ElOption :label="t('默认')" value="DEFAULT" /><ElOption
                     :label="t('电影感')"
                     value="CINEMATIC" /><ElOption :label="t('极简')" value="MINIMAL" /><ElOption
@@ -54,7 +54,7 @@
                     v-for="item in templates"
                     :key="item.id"
                     :label="t('自定义：{name}', { name: item.name })"
-                    value="CUSTOM" /></ElSelect></ElFormItem></ElCol
+                    :value="`CUSTOM:${item.id}`" /></ElSelect></ElFormItem></ElCol
             ><ElCol v-if="form.template === 'CUSTOM'" :xs="24" :md="8"
               ><ElFormItem :label="t('自定义模板')"
                 ><ElSelect v-model="form.customTemplateId"
@@ -170,7 +170,7 @@
   </el-container>
 </template>
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { contestApi } from '../api/contest';
 import type { ContestResponse } from '../api/types';
@@ -209,6 +209,29 @@ const form = reactive({
 });
 // 与后端 validate_template_request 同一白名单：字体值会直接渲染进大屏的
 // font-family，绝不能放开自由文本（P3-089）。
+// Every custom template used to share value="CUSTOM", so picking one recorded
+// only "some custom template" and left customTemplateId untouched (P3-093).
+// The select therefore speaks a synthetic value that carries the template id.
+const BUILT_IN_TEMPLATES = ['DEFAULT', 'CINEMATIC', 'MINIMAL', 'SPLIT'] as const;
+const CUSTOM_TEMPLATE_PREFIX = 'CUSTOM:';
+const templateSelection = computed({
+  get: (): string => {
+    if (form.template === 'CUSTOM' && form.customTemplateId !== null) {
+      return `${CUSTOM_TEMPLATE_PREFIX}${form.customTemplateId}`;
+    }
+    return form.template;
+  },
+  set: (selection: string) => {
+    const builtIn = BUILT_IN_TEMPLATES.find((template) => template === selection);
+    if (builtIn) {
+      form.template = builtIn;
+      form.customTemplateId = null;
+      return;
+    }
+    form.template = 'CUSTOM';
+    form.customTemplateId = Number(selection.slice(CUSTOM_TEMPLATE_PREFIX.length)) || null;
+  },
+});
 const templateFonts = [
   'Inter',
   'system-ui',

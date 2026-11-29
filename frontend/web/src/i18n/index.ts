@@ -339,6 +339,7 @@ const english: Record<string, string> = {
   提交练习: 'Submit',
   请选择题目: 'Select a problem',
   暂无练习提交: 'No practice submissions',
+  '仅显示最近 100 条提交': 'Showing the latest 100 submissions',
   提交详情: 'Submission Details',
   判题记录: 'Judgements',
   版本: 'Version',

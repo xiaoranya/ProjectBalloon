@@ -138,6 +138,17 @@ export const trainingApi = {
     if (difficulty !== undefined) query.set('difficulty', String(difficulty));
     return apiRequest<PageResponse<BankProblem>>(`/api/public/problem-bank?${query}`);
   },
+  /** Every page of the bank: the practice list has no pager, so a single capped
+   *  request used to hide problems past the first hundred (P3-097). */
+  async problemBankAll(tag?: string, difficulty?: number) {
+    const firstPage = await this.problemBank(0, 100, tag, difficulty);
+    const remainingPages = await Promise.all(
+      Array.from({ length: Math.max(0, firstPage.totalPages - 1) }, (_, index) =>
+        this.problemBank(index + 1, 100, tag, difficulty),
+      ),
+    );
+    return [firstPage, ...remainingPages].flatMap((page) => page.content);
+  },
   problem(slug: string) {
     return apiRequest<BankProblem>(`/api/public/problem-bank/${encodeURIComponent(slug)}`);
   },

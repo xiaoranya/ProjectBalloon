@@ -28,7 +28,12 @@ export async function resolveRouteGuard(
 ): Promise<RouteGuardResult> {
   await session.initialize();
   if (to.meta.dailyOnly && session.state.deployment.mode === 'competition') {
-    return session.isAuthenticated.value ? { name: 'contests' } : { name: 'login' };
+    if (!session.isAuthenticated.value) return { name: 'login' };
+    // 'contests' requires a team, so sending every signed-in account there put
+    // staff and individual accounts on /forbidden (P3-098).
+    if (session.isTeam.value) return { name: 'contests' };
+    if (session.isStaff.value) return homeForUser(session.state.user);
+    return { name: 'forbidden' };
   }
   if (to.meta.competitionOnly && session.state.deployment.mode !== 'competition') {
     return { name: 'admin-home' };
