@@ -66,6 +66,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Refresh } from '@element-plus/icons-vue';
 import { contestApi } from '../api/contest';
+import { useAsyncGuard } from '../composables/useAsyncGuard';
 import { getErrorMessage } from '../api/client';
 import type { PageResponse, SubmissionSummary } from '../api/types';
 import {
@@ -93,27 +94,27 @@ const page = ref<PageResponse<SubmissionSummary>>({
   totalPages: 0,
 });
 let pollTimer: number | undefined;
-let requestGeneration = 0;
+const guard = useAsyncGuard();
 // An unmounted list must not reschedule itself from a late failure.
 let stopped = false;
 
 async function loadSubmissions(silent = false) {
-  const generation = ++requestGeneration;
+  const isCurrent = guard.begin();
   if (!silent) loading.value = true;
   errorMessage.value = '';
   try {
     const result = await contestApi.listSubmissions(contestId.value, currentPage.value - 1);
-    if (generation !== requestGeneration) return;
+    if (!isCurrent()) return;
     page.value = result;
     submissions.value = result.content;
     schedulePolling();
   } catch (error) {
-    if (generation === requestGeneration) {
+    if (isCurrent()) {
       if (!silent) errorMessage.value = getErrorMessage(error);
       schedulePolling(8_000);
     }
   } finally {
-    if (generation === requestGeneration) loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
 }
 
@@ -147,7 +148,7 @@ watch(
 
 onUnmounted(() => {
   stopped = true;
-  requestGeneration += 1;
+  guard.invalidate();
   if (pollTimer) window.clearTimeout(pollTimer);
   document.removeEventListener('visibilitychange', handleVisibility);
 });

@@ -88,32 +88,23 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
-import { useRoute, useRouter } from 'vue-router';
-import { contestApi } from '../api/contest';
 import { awardsApi, type AwardPresentation, type AwardPresentationStatus } from '../api/awards';
 import { getErrorMessage } from '../api/client';
 import { useI18n } from '../i18n';
 const { t } = useI18n();
-import type { ContestResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
-import { numericQueryId } from '../utils/route-params';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 
-const route = useRoute();
-const router = useRouter();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests, selectContest } = useContestScope();
+const { connect: connectRealtime } = useContestRealtime();
 const presentation = ref<AwardPresentation | null>(null);
 const loading = ref(false);
 const saving = ref(false);
 const errorMessage = ref('');
 let generation = 0;
-let realtime: ContestRealtimeSubscription | undefined;
 const draft = reactive({
   currentCategoryId: null as number | null,
   status: 'WAITING' as AwardPresentationStatus,
@@ -156,9 +147,8 @@ async function load() {
   }
 }
 function connect() {
-  realtime?.stop();
   if (!contestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: contestId.value,
     scope: 'PUBLIC',
     eventTypes: ['AWARDS_UPDATED'],
@@ -169,7 +159,7 @@ function connect() {
 async function changeContest() {
   generation += 1;
   presentation.value = null;
-  await router.replace({ query: contestId.value ? { contestId: String(contestId.value) } : {} });
+  await selectContest(contestId.value);
   connect();
   await load();
 }
@@ -204,18 +194,13 @@ function openDisplay() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const requested = numericQueryId(route.query.contestId);
-    contestId.value = contests.value.some((item) => item.id === requested)
-      ? requested
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     connect();
     await load();
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   }
 });
-onBeforeUnmount(() => realtime?.stop());
 </script>
 
 <style scoped>

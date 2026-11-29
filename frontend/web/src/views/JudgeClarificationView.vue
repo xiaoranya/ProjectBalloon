@@ -219,8 +219,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Refresh } from '@element-plus/icons-vue';
 import {
@@ -229,21 +228,17 @@ import {
   type ClarificationReplyVisibility,
   type ClarificationStatus,
 } from '../api/clarifications';
-import { contestApi } from '../api/contest';
+import { useAsyncGuard } from '../composables/useAsyncGuard';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 import { getErrorMessage } from '../api/client';
-import type { ContestResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+
 import { formatDateTime } from '../utils/format';
 import { useI18n } from '../i18n';
 
-const route = useRoute();
-const router = useRouter();
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const selectedContestId = ref<number | null>(null);
+const { contests, contestId: selectedContestId, loadContests, selectContest } = useContestScope();
+const { connected: realtimeConnected, connect: connectRealtime } = useContestRealtime();
 const statusFilter = ref<ClarificationStatus | 'ALL'>('PENDING');
 const clarifications = ref<Clarification[]>([]);
 const selected = ref<Clarification | null>(null);
@@ -255,16 +250,14 @@ const closing = ref(false);
 const converting = ref(false);
 const conversionVisible = ref(false);
 const errorMessage = ref('');
-const realtimeConnected = ref(false);
 const replyForm = reactive<{ reply: string; visibility: ClarificationReplyVisibility }>({
   reply: '',
   visibility: 'PRIVATE',
 });
 const conversionForm = reactive({ title: '', body: '' });
-let realtime: ContestRealtimeSubscription | undefined;
 // A reply typed for one contest must never land after the operator switched to
 // another: every load carries the contest it was issued for.
-let requestGeneration = 0;
+const guard = useAsyncGuard();
 
 const canConvert = computed(
   () =>
@@ -284,14 +277,14 @@ function statusType(status: ClarificationStatus): 'warning' | 'success' | 'info'
 async function loadClarifications(silent = true) {
   const contestId = selectedContestId.value;
   if (!contestId) return;
-  const generation = ++requestGeneration;
+  const isCurrent = guard.begin();
   if (!silent) loading.value = true;
   try {
     const loaded = await clarificationApi.listAll(
       contestId,
       statusFilter.value === 'ALL' ? undefined : statusFilter.value,
     );
-    if (generation !== requestGeneration || contestId !== selectedContestId.value) return;
+    if (!isCurrent() || contestId !== selectedContestId.value) return;
     clarifications.value = loaded;
     errorMessage.value = '';
     if (selected.value) {
@@ -299,18 +292,16 @@ async function loadClarifications(silent = true) {
       if (changed) selected.value = changed;
     }
   } catch (error) {
-    if (generation !== requestGeneration || contestId !== selectedContestId.value) return;
+    if (!isCurrent() || contestId !== selectedContestId.value) return;
     if (!silent) errorMessage.value = getErrorMessage(error);
   } finally {
-    if (generation === requestGeneration) loading.value = false;
+    if (isCurrent()) loading.value = false;
   }
 }
 
-function connectRealtime() {
-  realtime?.stop();
-  realtimeConnected.value = false;
+function connectRealtimeForContest() {
   if (!selectedContestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: selectedContestId.value,
     scope: 'STAFF',
     eventTypes: ['CLARIFICATION_UPDATED'],
@@ -319,38 +310,33 @@ function connectRealtime() {
       if (selected.value?.id === Number(event.payload.clarificationId))
         void refreshDetail(selected.value.id);
     },
-    onConnectionChange: (connected) => {
-      realtimeConnected.value = connected;
-    },
     poll: () => loadClarifications(),
   });
 }
 
 async function changeContest() {
-  requestGeneration += 1;
+  guard.invalidate();
   // Drop the previous contest's rows right away; a slow response from it must
   // not repopulate the list under the new contest.
   clarifications.value = [];
   selected.value = null;
   detailVisible.value = false;
-  await router.replace({
-    query: selectedContestId.value ? { contestId: String(selectedContestId.value) } : {},
-  });
-  connectRealtime();
+  await selectContest(selectedContestId.value);
+  connectRealtimeForContest();
   await loadClarifications(false);
 }
 
 async function refreshDetail(id: number) {
   const contestId = selectedContestId.value;
-  const generation = requestGeneration;
+  const isCurrent = guard.current();
   try {
     const loaded = await clarificationApi.get(id);
-    if (generation !== requestGeneration || contestId !== selectedContestId.value) return;
+    if (!isCurrent() || contestId !== selectedContestId.value) return;
     selected.value = loaded;
     replyForm.reply = loaded.reply ?? '';
     replyForm.visibility = loaded.replyVisibility ?? 'PRIVATE';
   } catch (error) {
-    if (generation !== requestGeneration || contestId !== selectedContestId.value) return;
+    if (!isCurrent() || contestId !== selectedContestId.value) return;
     errorMessage.value = getErrorMessage(error);
   }
 }
@@ -434,14 +420,9 @@ async function convert() {
 onMounted(async () => {
   loading.value = true;
   try {
-    const page = await contestApi.listContests();
-    contests.value = page.content;
-    const queryContestId = Number(route.query.contestId);
-    selectedContestId.value = contests.value.some((contest) => contest.id === queryContestId)
-      ? queryContestId
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     if (selectedContestId.value) {
-      connectRealtime();
+      connectRealtimeForContest();
       await loadClarifications();
     }
   } catch (error) {
@@ -450,8 +431,6 @@ onMounted(async () => {
     loading.value = false;
   }
 });
-
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

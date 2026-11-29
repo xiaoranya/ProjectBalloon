@@ -65,11 +65,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Monitor, Refresh } from '@element-plus/icons-vue';
-import { useRoute, useRouter } from 'vue-router';
-import { contestApi } from '../api/contest';
+import { useRoute } from 'vue-router';
 import { getErrorMessage } from '../api/client';
 import {
   resolverApi,
@@ -77,23 +76,20 @@ import {
   type ResolverRun,
   type ResolverSources,
 } from '../api/resolver';
-import type { ContestResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+
 import { useI18n } from '../i18n';
 import ResolverMetricsRow from '../components/resolver-manage/ResolverMetricsRow.vue';
 import ResolverRunCard from '../components/resolver-manage/ResolverRunCard.vue';
 import ResolverControlCard from '../components/resolver-manage/ResolverControlCard.vue';
 import ResolverWorkspaceRow from '../components/resolver-manage/ResolverWorkspaceRow.vue';
 import { numericQueryId } from '../utils/route-params';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 
 const route = useRoute();
-const router = useRouter();
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests, selectContest } = useContestScope();
+const { connected: realtimeConnected, connect: connectContestRealtime } = useContestRealtime();
 const runs = ref<ResolverRun[]>([]);
 const runId = ref<number | null>(null);
 const run = ref<ResolverRun | null>(null);
@@ -102,9 +98,9 @@ const events = ref<ResolverEvent[]>([]);
 const loading = ref(false);
 const acting = ref(false);
 const errorMessage = ref('');
-const realtimeConnected = ref(false);
+
 const autoInterval = ref(3000);
-let realtime: ContestRealtimeSubscription | undefined;
+
 let generation = 0;
 const hasOfficial = computed(() => runs.value.some((item) => item.official));
 const canNext = computed(
@@ -163,18 +159,13 @@ async function loadContext() {
   }
 }
 function connectRealtime() {
-  realtime?.stop();
-  realtimeConnected.value = false;
   if (!contestId.value) return;
-  realtime = subscribeContestEvents({
+  connectContestRealtime({
     contestId: contestId.value,
     scope: 'STAFF',
     eventTypes: ['RESOLVER_STATE_CHANGED'],
     onEvent: () => {
       if (runId.value) void loadRun(runId.value, true);
-    },
-    onConnectionChange: (value) => {
-      realtimeConnected.value = value;
     },
     poll: async () => {
       if (runId.value) await loadRun(runId.value, true);
@@ -187,15 +178,13 @@ async function changeContest() {
   runs.value = [];
   sources.value = null;
   runId.value = null;
-  await router.replace({ query: contestId.value ? { contestId: String(contestId.value) } : {} });
+  await selectContest(contestId.value);
   connectRealtime();
   await loadContext();
 }
 async function selectRun() {
   if (!runId.value) return;
-  await router.replace({
-    query: { contestId: String(contestId.value), runId: String(runId.value) },
-  });
+  await selectContest(contestId.value, { runId: String(runId.value) });
   await loadRun(runId.value);
 }
 async function createRun(official: boolean) {
@@ -281,11 +270,7 @@ async function toggleAutoPlay() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const requested = numericQueryId(route.query.contestId);
-    contestId.value = contests.value.some((item) => item.id === requested)
-      ? requested
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     if (contestId.value) {
       connectRealtime();
       await loadContext();
@@ -294,7 +279,6 @@ onMounted(async () => {
     errorMessage.value = getErrorMessage(error);
   }
 });
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

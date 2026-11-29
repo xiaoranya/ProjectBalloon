@@ -90,23 +90,19 @@
 import { onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Refresh } from '@element-plus/icons-vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRouter } from 'vue-router';
 import { awardsApi, type AwardCategory, type AwardResolverRun, type AwardSet } from '../api/awards';
 import { ApiError, getErrorMessage } from '../api/client';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
 import { useI18n } from '../i18n';
 import AwardMetricsRow from '../components/awards-manage/AwardMetricsRow.vue';
 import AwardsCommandBar from '../components/awards-manage/AwardsCommandBar.vue';
 import AwardCategoriesPanel from '../components/awards-manage/AwardCategoriesPanel.vue';
 import AwardRecipientsPanel from '../components/awards-manage/AwardRecipientsPanel.vue';
-import { numericQueryId } from '../utils/route-params';
+import { useContestScope } from '../composables/useContestScope';
 
-const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const categories = ref<AwardCategory[]>([]);
 const awardSet = ref<AwardSet | null>(null);
 const completedRuns = ref<AwardResolverRun[]>([]);
@@ -252,11 +248,7 @@ async function downloadCertificates() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const requested = numericQueryId(route.query.contestId);
-    contestId.value = contests.value.some((item) => item.id === requested)
-      ? requested
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     await loadWorkspace();
   } catch (error) {
     errorMessage.value = getErrorMessage(error);

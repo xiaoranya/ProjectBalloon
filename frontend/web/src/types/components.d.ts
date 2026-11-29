@@ -102,6 +102,8 @@ declare module 'vue' {
     ScreenOrchestrationControl: typeof import('./../components/ScreenOrchestrationControl.vue')['default']
     StatementsTab: typeof import('./../components/problem-editor/StatementsTab.vue')['default']
     SubmissionsTab: typeof import('./../components/contest-detail/SubmissionsTab.vue')['default']
+    TeamBatchResultPanel: typeof import('./../components/team-import/TeamBatchResultPanel.vue')['default']
+    TeamDraftEditor: typeof import('./../components/team-import/TeamDraftEditor.vue')['default']
     TeamsTab: typeof import('./../components/contest-detail/TeamsTab.vue')['default']
     TestdataTab: typeof import('./../components/problem-editor/TestdataTab.vue')['default']
   }

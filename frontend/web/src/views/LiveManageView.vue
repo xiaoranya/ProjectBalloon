@@ -172,8 +172,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
+import { useContestScope } from '../composables/useContestScope';
 import { getErrorMessage } from '../api/client';
 import {
   presentationApi,
@@ -185,8 +184,7 @@ import { copyText } from '../utils/browser';
 import { useSession } from '../auth/session';
 const { t } = useI18n();
 const session = useSession();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const tokens = ref<BroadcastToken[]>([]);
 const templates = ref<PresentationTemplate[]>([]);
 const loading = ref(false);
@@ -408,15 +406,14 @@ async function saveTemplate() {
 }
 onMounted(async () => {
   try {
-    [contests.value, templates.value] = await Promise.all([
-      (await contestApi.listContests()).content,
+    [, templates.value] = await Promise.all([
+      loadContests({ honorQuery: false }),
       presentationApi.templates(),
     ]);
     // Start from a template this operator may actually update; otherwise keep
     // the blank form so the first save creates their own.
     const editable = templates.value.find(canEditTemplate);
     if (editable) applyTemplate(editable);
-    contestId.value = contests.value[0]?.id ?? null;
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   }

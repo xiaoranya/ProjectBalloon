@@ -114,10 +114,7 @@ import LiveMetricsPanel from '../components/live/LiveMetricsPanel.vue';
 import LiveScoreboardPanel from '../components/live/LiveScoreboardPanel.vue';
 import LiveTickerBar from '../components/live/LiveTickerBar.vue';
 import ResolverStage from '../components/resolver/ResolverStage.vue';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
 import { DEFAULT_DISPLAY_FONT } from '../utils/display-font';
@@ -136,7 +133,7 @@ const resolverRun = ref<ResolverPublicRun | null>(null);
 const resolverError = ref('');
 const errorMessage = ref('');
 const now = ref(Date.now());
-let realtime: ContestRealtimeSubscription | undefined;
+const { connect: connectRealtime } = useContestRealtime();
 let loadGeneration = 0;
 let clockTimer: number | undefined;
 let awardsClockTimer: number | undefined;
@@ -319,7 +316,7 @@ onMounted(() => {
       awardNow.value = awardsServerAnchor + (performance.now() - awardsPerformanceAnchor);
     }
   }, 1000);
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId,
     scope: 'PUBLIC',
     eventTypes: [
@@ -340,7 +337,6 @@ onMounted(() => {
   });
 });
 onBeforeUnmount(() => {
-  realtime?.stop();
   if (clockTimer) window.clearInterval(clockTimer);
   if (awardsClockTimer) window.clearInterval(awardsClockTimer);
 });

@@ -128,20 +128,17 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { useRoute, useRouter } from 'vue-router';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
+import { useRouter } from 'vue-router';
 import { getErrorMessage } from '../api/client';
 import { presentationApi } from '../api/presentation';
 import { screenApi, type ScreenInstance, type ScreenViewTarget } from '../api/screen';
 import ScreenOrchestrationControl from '../components/ScreenOrchestrationControl.vue';
 import { useI18n } from '../i18n';
-import { numericQueryId } from '../utils/route-params';
+import { useContestScope } from '../composables/useContestScope';
 const { t } = useI18n();
-const route = useRoute();
+
 const router = useRouter();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const instances = ref<ScreenInstance[]>([]);
 const loading = ref(false);
 const saving = ref(false);
@@ -278,11 +275,7 @@ function openClient() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const requested = numericQueryId(route.query.contestId);
-    contestId.value = contests.value.some((item) => item.id === requested)
-      ? requested
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     await Promise.all([loadConfig(), loadInstances()]);
     timer = window.setInterval(() => {
       if (!document.hidden) void loadInstances();
