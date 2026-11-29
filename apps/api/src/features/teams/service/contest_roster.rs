@@ -215,7 +215,7 @@ async fn roster_changed(
         None,
         serde_json::json!({"contestId": contest_id, "teamId": team_id, "action": action}),
     )
-    .await?;
+    .await;
     enqueue_realtime(
         outbox,
         contest_id,
@@ -224,7 +224,8 @@ async fn roster_changed(
         Some(team_id),
         serde_json::json!({"contestId": contest_id, "action": action}),
     )
-    .await
+    .await;
+    Ok(())
 }
 
 pub(super) async fn enqueue_for_team_contests(
@@ -241,7 +242,7 @@ pub(super) async fn enqueue_for_team_contests(
             .await
             .map_err(|error| AppError::internal("list team contests for realtime event", error))?;
     for contest_id in contest_ids {
-        enqueue_realtime(outbox, contest_id, event_type, "STAFF", None, payload.clone()).await?;
+        enqueue_realtime(outbox, contest_id, event_type, "STAFF", None, payload.clone()).await;
     }
     Ok(())
 }

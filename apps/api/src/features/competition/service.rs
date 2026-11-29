@@ -553,13 +553,15 @@ fn constant_time_equal(left: &str, right: &str) -> bool {
 }
 
 fn map_workstation_write_error(error: sqlx::Error) -> AppError {
-    if error.as_database_error().and_then(sqlx::error::DatabaseError::constraint).is_some() {
-        AppError::conflict(
+    // Only the two identity uniqueness constraints mean "already registered";
+    // any other failure must not masquerade as a conflict (P3-024).
+    match error.as_database_error().and_then(sqlx::error::DatabaseError::constraint) {
+        Some("competition_workstations_ip_address_key")
+        | Some("competition_workstations_seat_no_key") => AppError::conflict(
             "WORKSTATION_IDENTITY_TAKEN",
             "IP address or seat number is already registered",
-        )
-    } else {
-        AppError::internal("write competition workstation", error)
+        ),
+        _ => AppError::internal("write competition workstation", error),
     }
 }
 

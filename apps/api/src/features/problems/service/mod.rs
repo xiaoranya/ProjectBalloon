@@ -20,8 +20,8 @@ use crate::features::problems::markdown::render_safe;
 use crate::features::problems::model::{
     AttachmentKind, ProblemAttachmentResponse, ProblemListQuery, ProblemResponse, ProblemRow,
     ProblemStatementResponse, ProblemStatementRow, ProblemTestdataResponse,
-    ProblemTestdataVersionResponse, ValidatedProblem, ValidatedProblemUpdate, ValidatedStatement,
-    validate_languages_for_judge_mode,
+    ProblemTestdataVersionResponse, ProblemTestdataVersionsResponse, ValidatedProblem,
+    ValidatedProblemUpdate, ValidatedStatement, validate_languages_for_judge_mode,
 };
 use crate::features::problems::testdata_archive;
 
@@ -81,6 +81,13 @@ impl ProblemService {
         // manage — not the global catalog, which `docs/api/rust-implementation-notes.md`
         // reserves for super administrators. The scope predicate is shared by
         // the count and the page so the two always agree.
+        // The count and the page run in one transaction so the two always
+        // agree even under concurrent inserts (P3-045).
+        let mut transaction = self
+            .database
+            .begin()
+            .await
+            .map_err(|error| AppError::internal("begin problem list", error))?;
         let total_elements = sqlx::query_scalar::<_, i64>(
             r#"
             SELECT count(*)
@@ -93,7 +100,7 @@ impl ProblemService {
             "#,
         )
         .bind(scope)
-        .fetch_one(&self.database)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| AppError::internal("count active problems", error))?;
         let sql = format!(
@@ -113,9 +120,13 @@ impl ProblemService {
             .bind(i64::from(query.size))
             .bind(offset)
             .bind(scope)
-            .fetch_all(&self.database)
+            .fetch_all(&mut *transaction)
             .await
             .map_err(|error| AppError::internal("list active problems", error))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| AppError::internal("commit problem list", error))?;
         let content = rows.into_iter().map(ProblemRow::response).collect::<Result<Vec<_>, _>>()?;
         Ok(PageResponse::new(content, query.page, query.size, total_elements))
     }
@@ -321,10 +332,36 @@ impl ProblemService {
         .await
         .map_err(|error| AppError::internal("lock problem for deletion", error))?;
         if locked.is_none() {
+            // Deleting an already-deleted problem is a no-op, not an error
+            // (P3-043): only an unknown id 404s.
+            let soft_deleted = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM problems WHERE id = $1 AND deleted_at IS NOT NULL)",
+            )
+            .bind(problem_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| AppError::internal("check soft-deleted problem", error))?;
+            if soft_deleted {
+                transaction
+                    .commit()
+                    .await
+                    .map_err(|error| AppError::internal("commit problem deletion", error))?;
+                return Ok(());
+            }
             return Err(problem_not_found());
         }
+        // A soft-deleted contest keeps its assignment rows but no longer
+        // counts: without the join the problem would stay undeletable forever
+        // (P3-044).
         let assigned = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM contest_problems WHERE problem_id = $1)",
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM contest_problems cp
+                JOIN contests contest ON contest.id = cp.contest_id
+                    AND contest.deleted_at IS NULL
+                WHERE cp.problem_id = $1
+            )
+            "#,
         )
         .bind(problem_id)
         .fetch_one(&mut *transaction)

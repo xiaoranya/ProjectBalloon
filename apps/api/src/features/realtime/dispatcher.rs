@@ -56,7 +56,11 @@ impl OutboxDispatcher {
             tokio::select! {
                 _ = ticker.tick() => {
                     if let Err(error) = self.dispatch_batch().await {
-                        error!(?error, "realtime outbox dispatch failed");
+                        error!(
+                            ?error,
+                            detail = error.internal_detail().unwrap_or("-"),
+                            "realtime outbox dispatch failed"
+                        );
                     }
                 }
                 changed = shutdown.changed() => {
@@ -82,6 +86,7 @@ impl OutboxDispatcher {
                 Err(error) => {
                     error!(
                         ?error,
+                        detail = error.internal_detail().unwrap_or("-"),
                         retry_in = ?delay,
                         "failed to create the realtime outbox consumer group; retrying"
                     );

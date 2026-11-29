@@ -13186,10 +13186,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ProblemTestdataVersionResponse"
-                  }
+                  "$ref": "#/components/schemas/ProblemTestdataVersionsResponse"
                 }
               }
             }
@@ -21248,6 +21245,25 @@
           }
         }
       },
+      "ProblemTestdataVersionsResponse": {
+        "type": "object",
+        "description": "Paginated version history: `hasMore` reports a history longer than the\npage instead of silently truncating it (P3-039).",
+        "required": [
+          "items",
+          "hasMore"
+        ],
+        "properties": {
+          "hasMore": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProblemTestdataVersionResponse"
+            }
+          }
+        }
+      },
       "ProfileRequest": {
         "type": "object",
         "required": [
@@ -21779,6 +21795,14 @@
           "visibility"
         ],
         "properties": {
+          "expectedVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Version the replying operator saw. `None` keeps the legacy\nlast-writer-wins behavior; when present, a stale version is rejected\nwith 409 instead of silently overwriting a concurrent reply (P3-031)."
+          },
           "reply": {
             "type": "string"
           },

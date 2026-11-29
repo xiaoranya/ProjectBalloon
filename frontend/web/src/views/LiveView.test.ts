@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import LiveView from './LiveView.vue';
+import LiveScoreboardPanel from '../components/live/LiveScoreboardPanel.vue';
 import { presentationApi, type PublishedPresentation } from '../api/presentation';
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: { contestId: '7' } }) }));
@@ -81,6 +82,35 @@ describe('live presentation templates', () => {
       await flushPromises();
       expect(wrapper.text()).toContain('FRESH');
       expect(wrapper.text()).not.toContain('STALE');
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rotates announcements on the configured interval, not on the poll cadence', async () => {
+    vi.useFakeTimers();
+    const withAnnouncements: PublishedPresentation = {
+      ...published,
+      config: { ...published.config, announcementIntervalSeconds: 5 },
+      announcements: [
+        { id: 1, title: 'One', body: 'first', pinned: false, publishedAt: null },
+        { id: 2, title: 'Two', body: 'second', pinned: false, publishedAt: null },
+      ],
+    };
+    vi.mocked(presentationApi.published).mockResolvedValue(withAnnouncements);
+
+    const wrapper = mount(LiveView);
+    try {
+      await flushPromises();
+      const shown = () => wrapper.findComponent(LiveScoreboardPanel).props('announcement')?.body;
+      expect(shown()).toBe('first');
+
+      // 5s in, the 10s poll has not run at all, so only the rotation timer can
+      // advance the index.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await flushPromises();
+      expect(shown()).toBe('second');
     } finally {
       wrapper.unmount();
       vi.useRealTimers();

@@ -51,7 +51,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Refresh } from '@element-plus/icons-vue';
+import { ArrowRight, Refresh } from '@element-plus/icons-vue';
 import { contestApi } from '../api/contest';
 import { getErrorMessage } from '../api/client';
 import type { ContestProblem } from '../api/types';

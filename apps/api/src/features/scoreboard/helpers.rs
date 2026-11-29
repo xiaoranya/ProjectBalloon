@@ -219,7 +219,7 @@ pub(crate) fn compare_rows(
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => Ordering::Equal,
             })
-            .then_with(|| left.team_id.cmp(&right.team_id));
+            .then_with(|| compare_team_names(left, right));
     }
     right
         .solved_count
@@ -231,7 +231,16 @@ pub(crate) fn compare_rows(
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
         })
-        .then_with(|| left.team_id.cmp(&right.team_id))
+        .then_with(|| compare_team_names(left, right))
+}
+
+/// Full ties break by team name — case-insensitively first, then
+/// case-sensitively so "team" and "Team" stay deterministic (P3-022).
+fn compare_team_names(left: &ScoreboardRow, right: &ScoreboardRow) -> Ordering {
+    left.team_name
+        .to_lowercase()
+        .cmp(&right.team_name.to_lowercase())
+        .then_with(|| left.team_name.cmp(&right.team_name))
 }
 
 pub(super) fn contest_not_found() -> AppError {

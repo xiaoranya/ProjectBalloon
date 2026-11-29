@@ -409,8 +409,26 @@ impl AwardService {
         .map_err(|error| AppError::internal("count certificate recipients", error))?;
         if row_count == 0 && recipient_count > 0 {
             // Compatibility backfill for contests frozen before certificate
-            // snapshots were implemented by the Rust service.
-            snapshot_certificates(&mut tx, contest).await?;
+            // snapshots were implemented by the Rust service. Two concurrent
+            // exports can both observe the empty snapshot, so the rebuild
+            // runs behind the same advisory lock as award generation and only
+            // when the snapshot is still empty (P3-020 — the unique indexes
+            // would turn the race into a 500).
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(format!("awards:{contest}"))
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| AppError::internal("lock certificate backfill", error))?;
+            let backfilled = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM award_certificate_rows WHERE contest_id=$1",
+            )
+            .bind(contest)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| AppError::internal("recheck certificate snapshot", error))?;
+            if backfilled == 0 {
+                snapshot_certificates(&mut tx, contest).await?;
+            }
         }
         let rows = sqlx::query_as::<_, CertificateRow>(
             r#"

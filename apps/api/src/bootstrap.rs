@@ -5,11 +5,23 @@ use crate::features::auth::hash_password;
 
 const BOOTSTRAP_LOCK_ID: i64 = 0x0050_4242_4f4f_5453;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BootstrapAdmin {
     pub username: String,
     pub display_name: String,
     pub password: String,
+}
+
+// The bootstrap password is plaintext by construction; Debug formatting has
+// ended up in logs and crash reports before, so it is redacted here (P3-064).
+impl std::fmt::Debug for BootstrapAdmin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BootstrapAdmin")
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -100,7 +112,7 @@ pub async fn bootstrap_super_admin(
         r#"
         INSERT INTO audit_logs
             (actor_user_id, action, target_type, target_id, request_ip, result)
-        VALUES (NULL, 'SUPER_ADMIN_BOOTSTRAPPED', 'USER', $1, NULL, 'SUCCESS')
+        VALUES (NULL, 'SUPER_ADMIN_BOOTSTRAPPED', 'user', $1, NULL, 'success')
         "#,
     )
     .bind(user_id.to_string())

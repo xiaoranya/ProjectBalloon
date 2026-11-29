@@ -44,11 +44,14 @@
               <div v-if="problem.statement" class="statement-language">
                 <ElTag effect="plain">{{ problem.statement.langCode }}</ElTag>
               </div>
+              <!-- eslint-disable vue/no-v-html -- renderedHtml is produced
+                by problems::markdown::render_safe (ammonia) on the server. -->
               <div
                 v-if="problem.statement"
                 class="markdown-body"
                 v-html="problem.statement.renderedHtml"
               ></div>
+              <!-- eslint-enable vue/no-v-html -->
               <ElEmpty v-else :description="t('暂无已发布题面')" />
             </article>
           </ElCol>
@@ -164,7 +167,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type { UploadFile, UploadInstance } from 'element-plus';
 import { ElMessage } from 'element-plus';
-import { ArrowLeft } from '@element-plus/icons-vue';
+import { ArrowLeft, UploadFilled } from '@element-plus/icons-vue';
 import CodeEditor from '../components/CodeEditor.vue';
 import { contestApi } from '../api/contest';
 import { getErrorMessage } from '../api/client';

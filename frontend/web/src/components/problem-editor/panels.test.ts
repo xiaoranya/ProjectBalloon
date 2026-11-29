@@ -186,7 +186,7 @@ describe('problem-editor panels', () => {
     const inputs = wrapper.findAll('input.el-input__inner');
     await inputs[0].setValue('two-sum');
     await inputs[1].setValue('Two Sum');
-    const vm = wrapper.vm as unknown as { save: () => Promise<void> };
+    const vm = wrapper.vm as { save: () => Promise<void> };
     await vm.save();
     await flushPromises();
     expect(adminProblemApi.createProblem).toHaveBeenCalledWith(
@@ -199,7 +199,7 @@ describe('problem-editor panels', () => {
 
     const blocked = mount(BasicInfoTab, { props: { problem: null, isNew: true } });
     await flushPromises();
-    await (blocked.vm as unknown as { save: () => Promise<void> }).save();
+    await (blocked.vm as { save: () => Promise<void> }).save();
     await flushPromises();
     expect(vi.mocked(adminProblemApi.createProblem).mock.calls.length).toBe(1);
     blocked.unmount();
@@ -210,7 +210,7 @@ describe('problem-editor panels', () => {
     const wrapper = mount(BasicInfoTab, { props: { problem, isNew: false } });
     await flushPromises();
     expect(wrapper.text()).toContain('当前并发版本为 3');
-    await (wrapper.vm as unknown as { save: () => Promise<void> }).save();
+    await (wrapper.vm as { save: () => Promise<void> }).save();
     await flushPromises();
     expect(adminProblemApi.updateProblem).toHaveBeenCalledWith(
       12,
@@ -225,7 +225,7 @@ describe('problem-editor panels', () => {
     vi.mocked(adminProblemApi.getProblem).mockResolvedValue({ ...problem, version: 5 });
     const conflicted = mount(BasicInfoTab, { props: { problem, isNew: false } });
     await flushPromises();
-    await (conflicted.vm as unknown as { save: () => Promise<void> }).save();
+    await (conflicted.vm as { save: () => Promise<void> }).save();
     await flushPromises();
     expect(adminProblemApi.getProblem).toHaveBeenCalledWith(12);
     const messages = conflicted.emitted('error-message')!;
@@ -238,23 +238,20 @@ describe('problem-editor panels', () => {
     const wrapper = mount(BasicInfoTab, { props: { problem, isNew: false } });
     await flushPromises();
     const select = wrapper.findComponent({ name: 'ElSelect' });
-    (select.vm as unknown as { $emit: (event: string, value: string) => void }).$emit(
+    (select.vm as { $emit: (event: string, value: string) => void }).$emit(
       'update:modelValue',
       'INTERACTIVE',
     );
     await flushPromises();
     expect(wrapper.text()).toContain('未上传');
-    (select.vm as unknown as { $emit: (event: string, value: string) => void }).$emit(
+    (select.vm as { $emit: (event: string, value: string) => void }).$emit(
       'update:modelValue',
       'OUTPUT_ONLY',
     );
-    (select.vm as unknown as { $emit: (event: string, value: string) => void }).$emit(
-      'change',
-      'OUTPUT_ONLY',
-    );
+    (select.vm as { $emit: (event: string, value: string) => void }).$emit('change', 'OUTPUT_ONLY');
     await flushPromises();
     vi.mocked(adminProblemApi.updateProblem).mockResolvedValue(problem);
-    await (wrapper.vm as unknown as { save: () => Promise<void> }).save();
+    await (wrapper.vm as { save: () => Promise<void> }).save();
     await flushPromises();
     expect(adminProblemApi.updateProblem).toHaveBeenCalledWith(
       12,
@@ -360,10 +357,10 @@ describe('problem-editor panels', () => {
 
   it('TestdataTab lists versions, downloads, uploads, and activates', async () => {
     vi.mocked(adminProblemApi.downloadTestdata).mockResolvedValue(new Blob([new Uint8Array([1])]));
-    vi.mocked(adminProblemApi.listTestdataVersions).mockResolvedValue([
-      oldTestdataVersion,
-      { ...testdataVersion, version: 4 },
-    ]);
+    vi.mocked(adminProblemApi.listTestdataVersions).mockResolvedValue({
+      items: [oldTestdataVersion, { ...testdataVersion, version: 4 }],
+      hasMore: false,
+    });
     vi.mocked(adminProblemApi.activateTestdataVersion).mockResolvedValue({
       result: oldTestdataVersion,
       problem,

@@ -195,8 +195,12 @@ function openCreate() {
   editorVisible.value = true;
 }
 
+/** The table slots hand rows over loosely typed; this is the single bridge. */
+function asAnnouncement(tableRow: unknown): Announcement {
+  return tableRow as Announcement;
+}
 function openEdit(tableRow: Record<string, unknown>) {
-  const item = tableRow as unknown as Announcement;
+  const item = asAnnouncement(tableRow);
   editing.value = item;
   form.title = item.title;
   form.body = item.body;
@@ -241,7 +245,7 @@ async function save() {
 }
 
 async function cancelSchedule(tableRow: Record<string, unknown>) {
-  const item = tableRow as unknown as Announcement;
+  const item = asAnnouncement(tableRow);
   try {
     await ElMessageBox.confirm(t('取消后该计划不可恢复，确认继续？'), t('取消定时公告'), {
       type: 'warning',
@@ -255,7 +259,7 @@ async function cancelSchedule(tableRow: Record<string, unknown>) {
 }
 
 async function togglePin(tableRow: Record<string, unknown>) {
-  const item = tableRow as unknown as Announcement;
+  const item = asAnnouncement(tableRow);
   try {
     await announcementApi.pin(item.id, !item.pinned);
     await load();
@@ -265,7 +269,7 @@ async function togglePin(tableRow: Record<string, unknown>) {
 }
 
 async function withdraw(tableRow: Record<string, unknown>) {
-  const item = tableRow as unknown as Announcement;
+  const item = asAnnouncement(tableRow);
   try {
     await ElMessageBox.confirm(t('撤回后该公告不可恢复，确认继续？'), t('撤回公告'), {
       type: 'warning',

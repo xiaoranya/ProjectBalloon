@@ -55,12 +55,34 @@ describe('resolveRouteGuard', () => {
   });
 
   describe('deployment-mode redirects', () => {
-    it('sends authenticated users to contests for daily-only pages in competition mode', async () => {
+    it('sends team accounts to the contest list for daily-only pages in competition mode', async () => {
       const result = await resolveRouteGuard(
         buildRoute({ dailyOnly: true }),
-        buildSession({ deploymentMode: 'competition' }),
+        buildSession({ user: buildUser({ userType: 'TEAM' }), deploymentMode: 'competition' }),
       );
       expect(result).toEqual({ name: 'contests' });
+    });
+
+    it('sends staff to their permission home instead of the team-only contest list', async () => {
+      const result = await resolveRouteGuard(
+        buildRoute({ dailyOnly: true }),
+        buildSession({
+          user: buildUser({ permissions: ['PRINTING_MANAGE' as PermissionCode] }),
+          deploymentMode: 'competition',
+        }),
+      );
+      expect(result).toBe('/printer');
+    });
+
+    it('rejects individual accounts that have no competition-mode surface', async () => {
+      const result = await resolveRouteGuard(
+        buildRoute({ dailyOnly: true }),
+        buildSession({
+          user: buildUser({ userType: 'INDIVIDUAL' }),
+          deploymentMode: 'competition',
+        }),
+      );
+      expect(result).toEqual({ name: 'forbidden' });
     });
 
     it('sends unauthenticated users to login for daily-only pages in competition mode', async () => {

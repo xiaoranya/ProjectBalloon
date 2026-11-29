@@ -399,6 +399,9 @@ const businessMessages: Record<string, string> = {
   CLARIFICATION_NOT_FOUND: '答疑不存在或不可访问',
   CLARIFICATION_CLOSED: '该答疑已关闭，不能继续操作',
   CLARIFICATION_ALREADY_CONVERTED: '该答疑已转为公告',
+  CLARIFICATION_VERSION_STALE: '该答疑已被其他管理员回复，请刷新后重试',
+  TRAINING_SET_SLUG_TAKEN: '训练题集标识已被使用',
+  TEAM_MEMBER_CAP_REACHED: '该队伍成员数量已达上限',
   CLARIFICATION_REPLY_NOT_PUBLIC: '只有已公开回复的答疑可以转为公告',
   CLARIFICATION_NOT_ANSWERED: '该答疑尚无可用于公告的回复',
   TEAM_ACCOUNT_REQUIRED: '此操作仅限参赛队账号',
@@ -556,6 +559,7 @@ const businessMessages: Record<string, string> = {
  * so every variant keeps its specificity while still displaying Chinese.
  */
 const serverMessageTranslations: Record<string, string> = {
+  'This idempotency key belongs to another operator': '该幂等键属于其他操作员',
   'A frozen award set is required': '需要先生成并锁定奖项名单',
   'A frozen award set with categories is required': '需要先生成并锁定含奖项类别的奖项名单',
   'Batch rejudge task cannot be paused in its current state': '批量重判任务当前状态不能暂停',

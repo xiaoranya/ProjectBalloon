@@ -285,7 +285,8 @@ impl JudgeResultProcessor {
             // transaction. Classifying the failure as permanent dead-lettered
             // the result and rewrote an ACCEPTED submission as SYSTEM_ERROR
             // after a single Redis blip.
-            if let Err(error) = crate::features::realtime::outbox::enqueue_optional(
+            // Failures are logged inside `enqueue_optional`.
+            crate::features::realtime::outbox::enqueue_optional(
                 self.outbox.as_ref(),
                 contest_id,
                 "SUBMISSION_STATUS_CHANGED",
@@ -301,15 +302,7 @@ impl JudgeResultProcessor {
                     "scoreMilli": score_milli
                 }),
             )
-            .await
-            {
-                tracing::warn!(
-                    ?error,
-                    contest_id,
-                    submission_id = context.submission_id,
-                    "failed to enqueue the submission status event; continuing"
-                );
-            }
+            .await;
         } else {
             apply_practice_progress(
                 &mut transaction,

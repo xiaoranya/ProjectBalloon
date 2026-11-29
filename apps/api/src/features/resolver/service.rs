@@ -129,7 +129,11 @@ impl ResolverService {
                 r#"
                 INSERT INTO resolver_pending_submissions
                     (run_id, submission_id, team_id, problem_id, submitted_at, verdict_at_snapshot)
-                SELECT $1, id, team_id, problem_id, submitted_at, status
+                -- These are the post-freeze submissions: at snapshot time no
+                -- verdict exists yet, so the column records 'PENDING' instead
+                -- of the submissions.status lifecycle value it used to store
+                -- (the table is currently write-only, P3-019).
+                SELECT $1, id, team_id, problem_id, submitted_at, 'PENDING'
                 FROM submissions WHERE contest_id = $2 AND submitted_at >= $3
                 ORDER BY submitted_at, id
                 "#,
@@ -349,6 +353,9 @@ impl ResolverService {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|error| AppError::internal("load resolver run contest", error))?;
+        tx.commit().await.map_err(|error| AppError::internal("commit resolver command", error))?;
+        // Refresh hint only: enqueue after the commit so a Redis blip can
+        // neither fail the request nor hold the run's row locks (S1).
         crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             run_contest_id,
@@ -357,9 +364,7 @@ impl ResolverService {
             None,
             json!({"resolverRunId": id, "action": action, "stepIndex": next_step, "status": next_status}),
         )
-        .await
-        .map_err(|error| AppError::internal_message("enqueue resolver event", format!("{error:?}")))?;
-        tx.commit().await.map_err(|error| AppError::internal("commit resolver command", error))?;
+        .await;
         load_run(&self.database, id).await
     }
 
@@ -371,8 +376,10 @@ impl ResolverService {
         ip: IpAddr,
     ) -> Result<ResolverRunResponse, AppError> {
         require_operator(actor)?;
-        if request.expected_version < 0 || !(500..=60_000).contains(&request.interval_milliseconds)
-        {
+        if request.expected_version < 0 {
+            return Err(AppError::validation("expectedVersion", "must not be negative"));
+        }
+        if !(500..=60_000).contains(&request.interval_milliseconds) {
             return Err(AppError::validation(
                 "intervalMilliseconds",
                 "must be between 500 and 60000",
@@ -408,19 +415,20 @@ impl ResolverService {
         insert_event(&mut tx, id, sequence, "AUTO_PLAY", actor.id,
             json!({"enabled": request.enabled, "intervalMilliseconds": request.interval_milliseconds, "stepIndex": step})).await?;
         audit(&mut tx, actor.id, "RESOLVER_AUTO_PLAY", id, ip).await?;
-        enqueue_state_event(
-            self.outbox.as_ref(),
-            &mut tx,
-            id,
-            official,
-            "AUTO_PLAY",
-            step,
-            &status,
-        )
-        .await?;
+        let run_contest_id = run_contest_id_in_tx(&mut tx, id).await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit Resolver auto-play", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
+        crate::features::realtime::outbox::enqueue_optional(
+            self.outbox.as_ref(),
+            run_contest_id,
+            "RESOLVER_STATE_CHANGED",
+            if official { "PUBLIC" } else { "STAFF" },
+            None,
+            json!({"resolverRunId": id, "action": "AUTO_PLAY", "stepIndex": step, "status": status}),
+        )
+        .await;
         load_run(&self.database, id).await
     }
 }
@@ -503,33 +511,18 @@ async fn next_event_sequence(
     .map_err(|error| AppError::internal("allocate Resolver event", error))
 }
 
-async fn enqueue_state_event(
-    outbox: Option<&crate::features::realtime::RealtimeOutbox>,
+/// Reads the contest id for a resolver run inside the caller's transaction;
+/// the realtime enqueue itself happens **after** the commit (see
+/// `enqueue_optional`).
+async fn run_contest_id_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: i64,
-    official: bool,
-    action: &str,
-    step: i32,
-    status: &str,
-) -> Result<(), AppError> {
-    let contest_id =
-        sqlx::query_scalar::<_, i64>("SELECT contest_id FROM resolver_runs WHERE id = $1")
-            .bind(run_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| AppError::internal("load resolver run contest", error))?;
-    crate::features::realtime::outbox::enqueue_optional(
-        outbox,
-        contest_id,
-        "RESOLVER_STATE_CHANGED",
-        if official { "PUBLIC" } else { "STAFF" },
-        None,
-        json!({"resolverRunId": run_id, "action": action, "stepIndex": step, "status": status}),
-    )
-    .await
-    .map_err(|error| {
-        AppError::internal_message("enqueue Resolver state event", format!("{error:?}"))
-    })
+) -> Result<i64, AppError> {
+    sqlx::query_scalar::<_, i64>("SELECT contest_id FROM resolver_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| AppError::internal("load resolver run contest", error))
 }
 
 async fn audit(

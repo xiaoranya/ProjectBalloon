@@ -29,6 +29,7 @@ pub(crate) async fn within_request_timeout<T>(
 }
 
 pub use dead_letter_consumer::RabbitDeadLetterConsumer;
+pub(crate) use dispatcher::JUDGE_PUBLISH_FAILURES;
 pub use dispatcher::{SubmissionOutboxDispatcher, SubmissionOutboxDispatcherConfig};
 pub use error::JudgeDispatchError;
 pub use heartbeat_consumer::RabbitWorkerHeartbeatConsumer;

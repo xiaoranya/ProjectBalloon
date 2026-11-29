@@ -57,7 +57,7 @@ import { useI18n } from '../../i18n';
 
 const props = withDefaults(
   defineProps<{
-    presentation: AwardPresentation | null;
+    presentation?: AwardPresentation | null;
     /** Live rotation clock; recompute the auto-rotated category from it. */
     now?: number;
     errorMessage?: string;

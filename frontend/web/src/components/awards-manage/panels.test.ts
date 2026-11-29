@@ -344,7 +344,7 @@ describe('awards-manage panels', () => {
     const confirm = button(wrapper, '确认添加');
     expect(confirm.attributes('disabled')).toBeDefined();
     const selects = wrapper.findAllComponents({ name: 'ElSelect' });
-    await (selects[1].vm as unknown as { $emit: (event: string, value: number) => void }).$emit(
+    await (selects[1].vm as { $emit: (event: string, value: number) => void }).$emit(
       'update:modelValue',
       9,
     );
@@ -391,7 +391,7 @@ describe('awards-manage panels', () => {
     });
     await button(second, '手工添加').trigger('click');
     const selects = second.findAllComponents({ name: 'ElSelect' });
-    await (selects[1].vm as unknown as { $emit: (event: string, value: number) => void }).$emit(
+    await (selects[1].vm as { $emit: (event: string, value: number) => void }).$emit(
       'update:modelValue',
       9,
     );

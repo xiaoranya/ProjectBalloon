@@ -9,8 +9,6 @@ pub enum HeartbeatProcessError {
     Database(#[from] sqlx::Error),
     #[error(transparent)]
     Serialization(#[from] serde_json::Error),
-    #[error("heartbeat {0} does not fit smallint: {1}")]
-    SmallintRange(&'static str, #[source] std::num::TryFromIntError),
 }
 
 #[derive(Clone)]
@@ -52,15 +50,11 @@ impl WorkerHeartbeatProcessor {
         .bind(heartbeat.instance_id)
         .bind(heartbeat.started_at)
         .bind(heartbeat.occurred_at)
-        .bind(
-            i16::try_from(heartbeat.capacity)
-                .map_err(|error| HeartbeatProcessError::SmallintRange("capacity", error))?,
-        )
-        .bind(
-            i16::try_from(heartbeat.active_tasks).map_err(|error| {
-                HeartbeatProcessError::SmallintRange("active task count", error)
-            })?,
-        )
+        // `capacity`/`active_tasks` are u16 on the wire and integer in the
+        // table (P3-059), so a worker reporting above i16::MAX must be stored
+        // rather than turned into a failed heartbeat.
+        .bind(i32::from(heartbeat.capacity))
+        .bind(i32::from(heartbeat.active_tasks))
         .bind(languages)
         .bind(runtime_versions)
         .bind(&heartbeat.sandbox_runtime)
@@ -108,7 +102,7 @@ mod tests {
         heartbeat.active_tasks = 0;
         processor.apply(&heartbeat).await.expect("ignore stale heartbeat");
 
-        let persisted = sqlx::query_as::<_, (i16, i16, OffsetDateTime)>(
+        let persisted = sqlx::query_as::<_, (i32, i32, OffsetDateTime)>(
             "SELECT capacity, active_tasks, last_seen_at FROM judge_workers WHERE worker_id = $1",
         )
         .bind(&heartbeat.worker_id)
@@ -117,5 +111,39 @@ mod tests {
         .expect("load Worker heartbeat");
         assert_eq!((persisted.0, persisted.1), (4, 2));
         assert_eq!(persisted.2.unix_timestamp_nanos() / 1_000, now.unix_timestamp_nanos() / 1_000);
+    }
+
+    #[sqlx::test(migrations = "../../migrations")]
+    #[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+    async fn a_heartbeat_above_smallint_range_is_stored(pool: PgPool) {
+        // P3-059: the wire contract is u16 while the column used to be smallint,
+        // so a large worker made every heartbeat fail. The column is integer now
+        // and the write must no longer narrow through i16.
+        let now = OffsetDateTime::now_utc();
+        let heartbeat = WorkerHeartbeat {
+            schema_version: WORKER_HEARTBEAT_SCHEMA_VERSION,
+            message_id: Uuid::new_v4(),
+            worker_id: "wide-heartbeat-worker".to_owned(),
+            instance_id: Uuid::new_v4(),
+            started_at: now - Duration::MINUTE,
+            occurred_at: now,
+            capacity: u16::MAX,
+            active_tasks: 40_000,
+            languages: vec!["c".to_owned()],
+            runtime_versions: BTreeMap::new(),
+            sandbox_runtime: None,
+        };
+        WorkerHeartbeatProcessor::new(pool.clone())
+            .apply(&heartbeat)
+            .await
+            .expect("a u16 heartbeat fits the integer column");
+        let stored = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT capacity, active_tasks FROM judge_workers WHERE worker_id = $1",
+        )
+        .bind(&heartbeat.worker_id)
+        .fetch_one(&pool)
+        .await
+        .expect("load wide heartbeat");
+        assert_eq!(stored, (i32::from(u16::MAX), 40_000));
     }
 }

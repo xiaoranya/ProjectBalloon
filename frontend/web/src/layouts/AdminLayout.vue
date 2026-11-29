@@ -68,7 +68,17 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Connection, EditPen, SwitchButton } from '@element-plus/icons-vue';
+import {
+  Collection,
+  Connection,
+  EditPen,
+  Lock,
+  Monitor,
+  SwitchButton,
+  Trophy,
+  UploadFilled,
+  UserFilled,
+} from '@element-plus/icons-vue';
 import { useSession } from '../auth/session';
 import { useI18n } from '../i18n';
 

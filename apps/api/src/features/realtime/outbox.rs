@@ -138,8 +138,22 @@ impl RealtimeOutbox {
     /// are surfaced to the caller; enqueue sites treat this as best-effort so
     /// a Redis blip cannot fail the surrounding business operation.
     pub async fn enqueue(&self, entry: &OutboxEntry) -> Result<(), AppError> {
-        let payload = serde_json::to_string(entry)
-            .map_err(|error| AppError::internal("encode realtime outbox entry", error))?;
+        self.redis.query_pipeline::<()>(Self::enqueue_pipeline(entry)).await
+    }
+
+    /// Builds the enqueue pipeline: stream append, replay index, replay anchor
+    /// and window trims, all best-effort writes.
+    fn enqueue_pipeline(entry: &OutboxEntry) -> redis::Pipeline {
+        let payload = match serde_json::to_string(entry) {
+            Ok(payload) => payload,
+            Err(error) => {
+                // Serialisation of a plain-data struct cannot fail unless the
+                // entry carries a non-string map key; drop the hint loudly
+                // instead of failing an unrelated request (S1 semantics).
+                tracing::error!(%error, contest_id = entry.contest_id, "encode realtime outbox entry");
+                return redis::pipe();
+            }
+        };
         let window_floor = now_millis() - REPLAY_WINDOW_MILLIS;
         let mut pipeline = redis::pipe();
         pipeline
@@ -182,7 +196,7 @@ impl RealtimeOutbox {
             .arg(replay_key(entry.contest_id))
             .arg(REPLAY_WINDOW_MILLIS / 1000 * 3)
             .ignore();
-        self.redis.query_pipeline::<()>(pipeline).await
+        pipeline
     }
 
     /// Creates the consumer group if it does not exist yet (`$` is avoided on
@@ -191,7 +205,7 @@ impl RealtimeOutbox {
     pub(crate) async fn ensure_consumer_group(&self) -> Result<(), AppError> {
         match self
             .redis
-            .query_value(
+            .query_value_raw(
                 cmd("XGROUP")
                     .arg("CREATE")
                     .arg(OUTBOX_STREAM_KEY)
@@ -202,13 +216,11 @@ impl RealtimeOutbox {
             .await
         {
             Ok(_) => Ok(()),
-            Err(error) => {
-                if format!("{error:?}").contains("BUSYGROUP") {
-                    Ok(())
-                } else {
-                    Err(error)
-                }
-            }
+            // `BUSYGROUP` is the Redis wire error code for "group already
+            // exists"; matching the code is stable, unlike the error's Rust
+            // `Debug` rendering.
+            Err(error) if error.code() == Some("BUSYGROUP") => Ok(()),
+            Err(error) => Err(AppError::internal("create realtime consumer group", error)),
         }
     }
 
@@ -473,6 +485,12 @@ impl RealtimeOutbox {
 /// Shared enqueue entry point for the feature services. `None` (a process
 /// started without Redis) degrades to a logged no-op: realtime events are
 /// refresh hints and PostgreSQL remains the authoritative source.
+///
+/// Best-effort by construction (S1): failures and timeouts are logged through
+/// [`RedisHandle::fire_and_forget_pipeline`] and swallowed, so a Redis blip can
+/// never fail — or roll back — the surrounding business operation. Call
+/// this **after** the business transaction committed; enqueueing inside the
+/// transaction would hold its row locks across the Redis round trip.
 pub(crate) async fn enqueue_optional(
     outbox: Option<&RealtimeOutbox>,
     contest_id: i64,
@@ -480,35 +498,24 @@ pub(crate) async fn enqueue_optional(
     scope: &str,
     team_id: Option<i64>,
     payload: serde_json::Value,
-) -> Result<(), AppError> {
+) {
     let Some(outbox) = outbox else {
         tracing::warn!(contest_id, event_type, "realtime outbox unavailable; dropping event");
-        return Ok(());
+        return;
     };
-    let scope = super::dispatcher::parse_scope(scope)
-        .ok_or_else(|| AppError::internal_message("invalid realtime scope", scope))?;
-    outbox.enqueue(&OutboxEntry::new(contest_id, event_type, scope, team_id, payload)).await
-}
-
-/// Publishes a refresh hint **after** the business transaction committed.
-///
-/// Enqueuing inside the transaction held its row locks across a Redis round
-/// trip and let a Redis failure roll back a write PostgreSQL had already
-/// accepted (S1). Realtime events are hints, so a lost one only delays a screen
-/// refresh until the next poll; it must never fail the request.
-pub(crate) async fn publish_best_effort(
-    outbox: Option<&RealtimeOutbox>,
-    contest_id: i64,
-    event_type: &'static str,
-    scope: &'static str,
-    team_id: Option<i64>,
-    payload: serde_json::Value,
-) {
-    if let Err(error) =
-        enqueue_optional(outbox, contest_id, event_type, scope, team_id, payload).await
-    {
-        tracing::warn!(?error, %contest_id, event_type, scope, "failed to enqueue a realtime event");
-    }
+    let Some(scope) = super::dispatcher::parse_scope(scope) else {
+        tracing::error!(contest_id, event_type, scope, "invalid realtime scope; dropping event");
+        return;
+    };
+    outbox
+        .redis
+        .fire_and_forget_pipeline(
+            RealtimeOutbox::enqueue_pipeline(&OutboxEntry::new(
+                contest_id, event_type, scope, team_id, payload,
+            )),
+            "realtime outbox enqueue",
+        )
+        .await;
 }
 
 #[cfg(test)]

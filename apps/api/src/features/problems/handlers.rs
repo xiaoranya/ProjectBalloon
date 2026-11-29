@@ -19,8 +19,8 @@ use crate::features::problems::model::{
     ActivateTestdataVersionRequest, AttachmentKind, AttachmentUploadRequest, CreateProblemRequest,
     InteractorUploadRequest, ProblemAttachmentResponse, ProblemListQuery, ProblemResponse,
     ProblemStatementResponse, ProblemTestdataResponse, ProblemTestdataVersionResponse,
-    TestdataUploadRequest, UpdateProblemRequest, UpsertStatementRequest,
-    validate_attachment_filename, validate_lang_code_field,
+    ProblemTestdataVersionsResponse, TestdataUploadRequest, UpdateProblemRequest,
+    UpsertStatementRequest, validate_attachment_filename, validate_lang_code_field,
 };
 
 #[utoipa::path(
@@ -480,10 +480,13 @@ pub async fn upload_testdata(
         if !filename.to_ascii_lowercase().ends_with(".zip") {
             return Err(AppError::validation("file", "filename must end with .zip"));
         }
-        if let Some(content_type) = field.content_type()
-            && !matches!(content_type, "application/zip" | "application/octet-stream")
-        {
-            return Err(AppError::validation("file", "media type must be application/zip"));
+        // Clients append parameters (charset/boundary); compare the bare
+        // media type only (P3-046).
+        if let Some(content_type) = field.content_type() {
+            let media = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            if !matches!(media.as_str(), "application/zip" | "application/octet-stream") {
+                return Err(AppError::validation("file", "media type must be application/zip"));
+            }
         }
         upload = Some(stage_testdata_field(&mut field).await?);
     }
@@ -580,7 +583,7 @@ pub async fn download_testdata(
     tag = "problems",
     params(("problem_id" = i64, Path)),
     responses(
-        (status = 200, description = "Immutable test data versions", body = [ProblemTestdataVersionResponse]),
+        (status = 200, description = "Immutable test data versions", body = ProblemTestdataVersionsResponse),
         (status = 401, description = "Authentication required", body = crate::error::ApiErrorBody),
         (status = 403, description = "Contest management access and completed password reset required", body = crate::error::ApiErrorBody),
         (status = 404, description = "Problem was not found or outside management scope", body = crate::error::ApiErrorBody)
@@ -591,7 +594,7 @@ pub async fn list_testdata_versions(
     context: ContestManagerContext,
     State(state): State<AppState>,
     Path(problem_id): Path<i64>,
-) -> Result<Json<Vec<ProblemTestdataVersionResponse>>, AppError> {
+) -> Result<Json<ProblemTestdataVersionsResponse>, AppError> {
     Ok(Json(state.problems().list_testdata_versions(problem_id, context.user()).await?))
 }
 
@@ -711,7 +714,11 @@ fn validate_attachment_content_type(content_type: Option<&str>) -> Result<(), Ap
         "text/markdown",
         "text/plain",
     ];
-    if content_type.is_none_or(|value| ALLOWED.contains(&value)) {
+    // Compare the bare media type: clients append `; charset=…`-style
+    // parameters that must not turn an allowed type into a rejection (P3-046).
+    let bare =
+        content_type.map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase());
+    if bare.as_deref().is_none_or(|media| ALLOWED.contains(&media)) {
         Ok(())
     } else {
         Err(AppError::validation("file", "has an unsupported content type"))
@@ -746,9 +753,21 @@ async fn stage_testdata_field(
 
     const MAX_TESTDATA_BYTES: u64 = 256 * 1024 * 1024;
     let staging_dir = std::env::temp_dir().join("project-balloon-uploads");
-    tokio::fs::create_dir_all(&staging_dir)
-        .await
+    // The staging directory holds contestant uploads only, so it is private
+    // to the worker account and never world-readable (P3-042).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(&staging_dir)
+            .map_err(|error| AppError::internal("prepare test-data staging directory", error))?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&staging_dir)
         .map_err(|error| AppError::internal("prepare test-data staging directory", error))?;
+    sweep_stale_uploads(&staging_dir).await;
     let path = staging_dir.join(format!("testdata-{}.zip", uuid::Uuid::new_v4()));
     let mut open_options = std::fs::OpenOptions::new();
     open_options.write(true).create_new(true);
@@ -762,9 +781,11 @@ async fn stage_testdata_field(
     // The guard owns the file from the moment it exists, so an oversized
     // upload, a read error or a cancelled request (the future is dropped at
     // any await) removes the staging file instead of leaving 256 MiB behind.
-    let guard = StagedUploadFile(path);
-    let file = open_options
-        .open(guard.path())
+    let guard = StagedUploadFile(path.clone());
+    // The blocking open happens off the async runtime (P3-041).
+    let file = tokio::task::spawn_blocking(move || open_options.open(&path))
+        .await
+        .map_err(|error| AppError::internal("join staging file task", error))?
         .map_err(|error| AppError::internal("create test-data staging file", error))?;
     let mut writer = tokio::fs::File::from(file);
     let mut hasher = sha2::Sha256::new();
@@ -787,4 +808,23 @@ async fn stage_testdata_field(
     }
     writer.flush().await.map_err(|error| AppError::internal("stage test-data upload", error))?;
     Ok((guard, total, hex::encode(hasher.finalize())))
+}
+
+/// Removes staging debris older than an hour (P3-042): a worker crash or a
+/// killed request leaves up to 256 MiB per file behind, and the per-file Drop
+/// guard cannot fire for those. Sweeping lazily at the next upload keeps the
+/// directory bounded without a background task.
+async fn sweep_stale_uploads(staging_dir: &std::path::Path) {
+    const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(3600);
+    let Ok(mut entries) = tokio::fs::read_dir(staging_dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let Ok(metadata) = entry.metadata().await else { continue };
+        let Ok(modified) = metadata.modified() else { continue };
+        let Ok(age) = std::time::SystemTime::now().duration_since(modified) else { continue };
+        if age > STALE_AFTER
+            && let Err(error) = tokio::fs::remove_file(entry.path()).await
+        {
+            tracing::warn!(%error, path = %entry.path().display(), "failed to sweep stale upload");
+        }
+    }
 }

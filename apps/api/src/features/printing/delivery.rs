@@ -484,7 +484,7 @@ impl CupsDeliveryRunner {
         .bind(request.id).bind(self.instance_id).bind(self.gateway.printer()).bind(job_id)
         .execute(&mut *tx).await?.rows_affected();
         if updated == 1 {
-            insert_events(&self.outbox, request, "PRINTING").await?;
+            insert_events(&self.outbox, request, "PRINTING").await;
         }
         tx.commit().await
     }
@@ -545,7 +545,7 @@ impl CupsDeliveryRunner {
         )
         .bind(request.id).bind(self.instance_id).execute(&mut *tx).await?.rows_affected();
         if updated == 1 {
-            insert_events(&self.outbox, request, "COMPLETED").await?;
+            insert_events(&self.outbox, request, "COMPLETED").await;
         }
         tx.commit().await
     }
@@ -582,9 +582,10 @@ impl CupsDeliveryRunner {
         .execute(&mut *tx).await;
         match result {
             Ok(result) if result.rows_affected() == 1 => {
-                if terminal && insert_events(&self.outbox, request, "FAILED").await.is_err() {
-                    let _ignored = tx.rollback().await;
-                    return;
+                // Events are best-effort hints; they can no longer fail, so the
+                // commit stands on its own.
+                if terminal {
+                    insert_events(&self.outbox, request, "FAILED").await;
                 }
                 if let Err(error) = tx.commit().await {
                     warn!(print_request_id = request.id, %error, "failed to commit print failure");
@@ -646,12 +647,9 @@ impl CupsDeliveryRunner {
         .await
         {
             Ok(result) if result.rows_affected() == 1 => {
-                if insert_events(&self.outbox, request, status).await.is_ok() {
-                    if let Err(error) = tx.commit().await {
-                        warn!(print_request_id = request.id, %error, "failed to commit terminal print update");
-                    }
-                } else {
-                    let _ignored = tx.rollback().await;
+                insert_events(&self.outbox, request, status).await;
+                if let Err(error) = tx.commit().await {
+                    warn!(print_request_id = request.id, %error, "failed to commit terminal print update");
                 }
             }
             Ok(_) => {
@@ -737,8 +735,9 @@ async fn insert_events(
     outbox: &Option<crate::features::realtime::RealtimeOutbox>,
     request: &ClaimedPrintRequest,
     action: &str,
-) -> Result<(), sqlx::Error> {
+) {
     for (scope, team_id) in [("STAFF", None), ("TEAM", Some(request.team_id))] {
+        // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
         crate::features::realtime::outbox::enqueue_optional(
             outbox.as_ref(),
             request.contest_id,
@@ -747,10 +746,8 @@ async fn insert_events(
             team_id,
             json!({"printRequestId": request.id, "action": action}),
         )
-        .await
-        .map_err(|error| sqlx::Error::Protocol(format!("enqueue print event: {error:?}")))?;
+        .await;
     }
-    Ok(())
 }
 
 #[cfg(test)]

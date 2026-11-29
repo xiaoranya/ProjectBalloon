@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reactive } from 'vue';
 import AdminProblemEditorView from './AdminProblemEditorView.vue';
 
 const {
@@ -9,8 +10,6 @@ const {
   listAttachments,
   listStatements,
   deleteStatement,
-  routeParams,
-  routeQuery,
   routerPush,
 } = vi.hoisted(() => ({
   getProblem: vi.fn(),
@@ -19,8 +18,6 @@ const {
   listAttachments: vi.fn(),
   listStatements: vi.fn(),
   deleteStatement: vi.fn(),
-  routeParams: { problemId: '7' as string | undefined },
-  routeQuery: {} as Record<string, string>,
   routerPush: vi.fn(),
 }));
 vi.mock('../api/admin-problems', () => ({
@@ -42,6 +39,9 @@ vi.mock('../api/admin-problems', () => ({
     deleteStatement,
   },
 }));
+// Reactive so a route change actually drives the component's watchers.
+const routeParams = reactive({ problemId: '7' as string | undefined });
+const routeQuery: Record<string, string> = {};
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: routeParams, query: routeQuery }),
   useRouter: () => ({ push: routerPush, replace: vi.fn() }),
@@ -102,6 +102,20 @@ describe('AdminProblemEditorView', () => {
       },
     ]);
     updateProblem.mockResolvedValue({ ...problem, version: 4 });
+  });
+
+  it('reloads the tabs when the route switches to another problem', async () => {
+    const wrapper = mount(AdminProblemEditorView);
+    await flushPromises();
+    expect(getProblem).toHaveBeenCalledWith(7);
+
+    routeParams.problemId = '8';
+    await flushPromises();
+
+    expect(getProblem).toHaveBeenLastCalledWith(8);
+    expect(listStatements).toHaveBeenLastCalledWith(8);
+    expect(listAttachments).toHaveBeenLastCalledWith(8);
+    wrapper.unmount();
   });
 
   it('returns scoped contest managers to their contest workbench', async () => {

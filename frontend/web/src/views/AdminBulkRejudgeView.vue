@@ -93,6 +93,7 @@ import {
 import { ApiError, getErrorMessage } from '../api/client';
 import type { ContestResponse, ContestProblem, ContestTeamResponse } from '../api/types';
 import { submissionStatusLabel } from '../utils/format';
+import { useAsyncGuard } from '../composables/useAsyncGuard';
 import { useI18n } from '../i18n';
 import { randomId } from '../utils/browser';
 
@@ -126,7 +127,7 @@ const errorMessage = ref('');
 let pollTimer: number | undefined;
 // Switching contests must invalidate the previous contest's in-flight poll, and
 // an unmounted view must not reschedule one from a late failure.
-let requestGeneration = 0;
+const guard = useAsyncGuard();
 let stopped = false;
 
 const verdictOptions = computed(() =>
@@ -244,24 +245,24 @@ async function createTask() {
 }
 
 async function loadTasks(silent = true) {
-  const generation = ++requestGeneration;
+  const isCurrent = guard.begin();
   if (!silent) tasksLoading.value = true;
   try {
     const loaded = await bulkRejudgeApi.list(contestId.value);
-    if (generation !== requestGeneration || stopped) return;
+    if (!isCurrent() || stopped) return;
     tasks.value = loaded;
     if (detailVisible.value && selectedTask.value) {
       const refreshed = await bulkRejudgeApi.get(contestId.value, selectedTask.value.id);
-      if (generation !== requestGeneration || stopped) return;
+      if (!isCurrent() || stopped) return;
       selectedTask.value = refreshed;
     }
     schedulePolling();
   } catch (error) {
-    if (generation !== requestGeneration || stopped) return;
+    if (!isCurrent() || stopped) return;
     if (!silent) errorMessage.value = getErrorMessage(error);
     schedulePolling(8_000);
   } finally {
-    if (generation === requestGeneration) tasksLoading.value = false;
+    if (isCurrent()) tasksLoading.value = false;
   }
 }
 
@@ -350,7 +351,7 @@ watch(
 
 onUnmounted(() => {
   stopped = true;
-  requestGeneration += 1;
+  guard.invalidate();
   if (pollTimer) window.clearTimeout(pollTimer);
   document.removeEventListener('visibilitychange', handleVisibility);
 });

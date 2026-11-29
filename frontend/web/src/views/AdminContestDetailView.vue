@@ -56,13 +56,13 @@
           />
         </ElTabPane>
         <ElTabPane :label="t('队伍分配')" name="teams">
-          <TeamsTab :contest-id="contestId" :teams="teams" v-model:contest-teams="contestTeams" />
+          <TeamsTab v-model:contest-teams="contestTeams" :contest-id="contestId" :teams="teams" />
         </ElTabPane>
         <ElTabPane :label="t('题目分配')" name="problems">
           <ProblemsTab
+            v-model:contest-problems="contestProblems"
             :contest-id="contestId"
             :problems="problems"
-            v-model:contest-problems="contestProblems"
             :scoring-mode="scoringMode"
             :can-edit-problem-configuration="canEditProblemConfiguration"
           />
@@ -213,17 +213,17 @@ async function loadAll() {
   const request = ++generation;
   errorMessage.value = '';
   try {
-    const [contestValue, teamPage, assignedTeamPage, allProblems, assignedProblems] =
+    const [contestValue, allTeams, assignedTeamPage, allProblems, assignedProblems] =
       await Promise.all([
         adminContestApi.getContest(contestId.value),
-        adminContestApi.listTeams(),
+        adminContestApi.listAllTeams(),
         adminContestApi.listContestTeams(contestId.value),
         adminContestApi.listAllProblems(contestId.value),
         adminContestApi.listContestProblems(contestId.value),
       ]);
     if (request !== generation) return;
     contest.value = contestValue;
-    teams.value = teamPage.content;
+    teams.value = allTeams;
     contestTeams.value = assignedTeamPage;
     problems.value = allProblems;
     contestProblems.value = assignedProblems;

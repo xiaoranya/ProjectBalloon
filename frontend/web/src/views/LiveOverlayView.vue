@@ -32,12 +32,10 @@ import { presentationApi, type PublishedPresentation } from '../api/presentation
 import LiveClock from '../components/live/LiveClock.vue';
 import LiveFirstBloodPopup from '../components/live/LiveFirstBloodPopup.vue';
 import LiveTickerBar from '../components/live/LiveTickerBar.vue';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
+import { DEFAULT_DISPLAY_FONT } from '../utils/display-font';
 const { t } = useI18n();
 
 const route = useRoute();
@@ -51,7 +49,7 @@ const parts = reactive({
 });
 const presentation = ref<PublishedPresentation | null>(null);
 const errorMessage = ref('');
-let realtime: ContestRealtimeSubscription | undefined;
+const { connect: connectRealtime } = useContestRealtime();
 let loadGeneration = 0;
 let timer: number | undefined;
 let stopped = false;
@@ -79,7 +77,7 @@ const liveStyle = computed(() => ({
     '#22c55e',
   '--custom-background': presentation.value?.config.customBackgroundColor || '#07111f',
   '--custom-foreground': presentation.value?.config.customForegroundColor || '#fff',
-  '--custom-font': presentation.value?.config.customFontFamily || 'Inter',
+  '--custom-font': presentation.value?.config.customFontFamily || DEFAULT_DISPLAY_FONT,
 }));
 
 // Stale-response guard: only the newest load may commit state.
@@ -118,7 +116,7 @@ onMounted(() => {
   }
   void load();
   startScoreRefresh();
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId,
     scope: 'PUBLIC',
     eventTypes: ['ANNOUNCEMENT_UPDATED', 'PRESENTATION_UPDATED'],
@@ -136,7 +134,6 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   stopped = true;
-  realtime?.stop();
   stopScoreRefresh();
   document.documentElement.classList.remove('live-overlay-page');
 });

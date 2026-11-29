@@ -116,21 +116,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { Download, Refresh } from '@element-plus/icons-vue';
 import { getErrorMessage } from '../api/client';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import {
   printingApi,
   validatePrintContent,
   type PrintRequestResponse,
   type PrintRequestStatus,
 } from '../api/printing';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
 import { formatBytes, formatDateTime } from '../utils/format';
 import { useI18n } from '../i18n';
 
@@ -143,8 +140,11 @@ const loading = ref(false);
 const submitting = ref(false);
 const downloadingId = ref<number | null>(null);
 const errorMessage = ref('');
-const realtimeConnected = ref(false);
-let realtime: ContestRealtimeSubscription | undefined;
+const {
+  connected: realtimeConnected,
+  connect: connectRealtime,
+  stop: stopRealtime,
+} = useContestRealtime();
 let loadGeneration = 0;
 
 const validation = computed(() => validatePrintContent(content.value));
@@ -236,9 +236,7 @@ async function downloadPdf(item: PrintRequestResponse) {
 
 async function activateContest() {
   loadGeneration += 1;
-  realtime?.stop();
-  realtime = undefined;
-  realtimeConnected.value = false;
+  stopRealtime();
   requests.value = [];
   errorMessage.value = '';
   const activeContestId = contestId.value;
@@ -248,14 +246,11 @@ async function activateContest() {
   }
   await loadRequests(false);
   if (activeContestId !== contestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: activeContestId,
     scope: 'TEAM',
     eventTypes: ['PRINT_REQUEST_UPDATED'],
     onEvent: () => void loadRequests(),
-    onConnectionChange: (connected) => {
-      realtimeConnected.value = connected;
-    },
     poll: () => loadRequests(),
   });
 }
@@ -267,8 +262,6 @@ watch(
   },
   { immediate: true },
 );
-
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

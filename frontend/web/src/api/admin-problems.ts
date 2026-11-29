@@ -8,6 +8,7 @@ import type {
   ProblemStatementResponse,
   ProblemTestdataResponse,
   ProblemTestdataVersionResponse,
+  ProblemTestdataVersionsResponse,
 } from './types';
 
 /** Options for large-file downloads: external cancellation and byte progress. */
@@ -174,7 +175,7 @@ export const adminProblemApi = {
     });
   },
   listTestdataVersions(problemId: number) {
-    return apiRequest<ProblemTestdataVersionResponse[]>(
+    return apiRequest<ProblemTestdataVersionsResponse>(
       `/api/problems/${problemId}/testdata/versions`,
     );
   },

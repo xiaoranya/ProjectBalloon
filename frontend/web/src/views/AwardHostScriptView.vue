@@ -152,18 +152,14 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { Check, Printer, Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
-import { contestApi } from '../api/contest';
 import { awardsApi, type AwardHostScript } from '../api/awards';
 import { getErrorMessage } from '../api/client';
-import type { ContestResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 import { useI18n } from '../i18n';
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
+const { connect: connectRealtime } = useContestRealtime();
 const script = ref<AwardHostScript | null>(null);
 const loading = ref(false);
 const saving = ref(false);
@@ -180,7 +176,6 @@ let generation = 0;
 // move it, otherwise saving would silently overwrite another editor's change
 // instead of tripping the optimistic-lock conflict.
 let baseVersion: number | null = null;
-let realtime: ContestRealtimeSubscription | undefined;
 let clockTimer: number | undefined;
 
 function resyncClock(serverTime: number) {
@@ -261,9 +256,8 @@ async function load(reset: boolean) {
   }
 }
 function connect() {
-  realtime?.stop();
   if (!contestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: contestId.value,
     scope: 'PUBLIC',
     eventTypes: ['AWARDS_UPDATED'],
@@ -302,8 +296,7 @@ function printScript() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    contestId.value = contests.value[0]?.id ?? null;
+    await loadContests({ honorQuery: false });
     connect();
     await load(true);
     clockTimer = window.setInterval(() => {
@@ -314,7 +307,6 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
-  realtime?.stop();
   if (clockTimer) window.clearInterval(clockTimer);
 });
 </script>

@@ -796,9 +796,9 @@ async fn testdata_versions_are_immutable_and_current_pointer_is_downloadable(poo
     assert_eq!(authoritative.case_count, Some(1));
     let history =
         service.list_testdata_versions(problem_id, &actor).await.expect("list test-data history");
-    assert_eq!(history.iter().map(|item| item.version).collect::<Vec<_>>(), vec![2, 1]);
-    assert!(history[0].active);
-    assert!(!history[1].active);
+    assert_eq!(history.items.iter().map(|item| item.version).collect::<Vec<_>>(), vec![2, 1]);
+    assert!(history.items[0].active);
+    assert!(!history.items[1].active);
     let first_download = service
         .download_testdata_version(problem_id, 1, &actor, &storage)
         .await
@@ -847,4 +847,60 @@ async fn testdata_versions_are_immutable_and_current_pointer_is_downloadable(poo
         .await
         .expect("simulate inconsistent compatibility pointer");
     assert!(service.current_testdata_reference(problem_id).await.is_err());
+}
+
+/// P3-043: deleting an already-deleted problem is idempotent. P3-044: an
+/// assignment under a soft-deleted contest no longer blocks the deletion.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn problem_delete_is_idempotent_and_ignores_deleted_contests(pool: PgPool) {
+    let owner_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('delete-owner', 'test-hash', 'Delete Owner', 'SUPER_ADMIN') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert owner");
+    let service = ProblemService::new(pool.clone());
+    let problem_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO problems (slug, title, created_by) VALUES ('delete-idem', 'Delete Idem', $1) RETURNING id",
+    )
+    .bind(owner_id)
+    .fetch_one(&pool)
+    .await
+    .expect("insert problem");
+    // Assignment under a contest that is itself soft-deleted must not pin
+    // the problem forever.
+    let contest_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO contests (name, status, visibility) VALUES ('Deleted Contest Pin', 'DRAFT', 'PRIVATE') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert contest");
+    sqlx::query("INSERT INTO contest_problems (contest_id, problem_id, alias, display_order) VALUES ($1, $2, 'A', 1)")
+        .bind(contest_id)
+        .bind(problem_id)
+        .execute(&pool)
+        .await
+        .expect("assign problem");
+    sqlx::query("UPDATE contests SET deleted_at = now() WHERE id = $1")
+        .bind(contest_id)
+        .execute(&pool)
+        .await
+        .expect("soft-delete contest");
+
+    service
+        .delete(problem_id, owner_id, std::net::Ipv4Addr::LOCALHOST.into())
+        .await
+        .expect("delete problem whose only contest is soft-deleted");
+    // The second delete replays the same outcome (idempotent, P3-043).
+    service
+        .delete(problem_id, owner_id, std::net::Ipv4Addr::LOCALHOST.into())
+        .await
+        .expect("re-deleting a soft-deleted problem is a no-op");
+    // An unknown id still 404s.
+    let error = service
+        .delete(problem_id + 10_000, owner_id, std::net::Ipv4Addr::LOCALHOST.into())
+        .await
+        .expect_err("unknown problem id");
+    assert_eq!(error.code(), "PROBLEM_NOT_FOUND");
 }

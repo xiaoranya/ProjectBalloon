@@ -56,6 +56,7 @@ fn validate_sync_archive<R: Read + Seek>(
     let mut declared_total = 0_u64;
     let mut actual_total = 0_u64;
     let mut files = 0_usize;
+    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut inputs = BTreeSet::new();
     let mut outputs = BTreeSet::new();
     for index in 0..archive.len() {
@@ -104,6 +105,13 @@ fn validate_sync_archive<R: Read + Seek>(
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         {
             return Err(invalid("test-case names must use safe ASCII characters"));
+        }
+        // Full names that differ only by case collide on case-insensitive
+        // filesystems, so the archive is rejected outright (P3-038). The
+        // paired `1.in`/`1.out` share a stem but never a full name.
+        let lowered = name.to_ascii_lowercase();
+        if !seen_names.insert(lowered) {
+            return Err(invalid("contains entry names that collide ignoring case"));
         }
         if kind == "input" {
             inputs.insert(stem.to_owned());
@@ -332,6 +340,20 @@ mod tests {
         );
         assert!(
             validate_reader(Cursor::new(&archive(&[("1\x00.in", b"1"), ("1.out", b"2")]))).is_err()
+        );
+    }
+
+    #[test]
+    fn case_variant_entry_names_are_rejected() {
+        // "Alpha.in" and "alpha.in" collide on case-insensitive filesystems;
+        // the archive is refused (P3-038). The paired `1.in`/`1.out` share a
+        // stem but never a full name, so it stays valid.
+        let good = archive(&[("1.in", b"1\n"), ("1.out", b"2\n")]);
+        assert!(validate_reader(Cursor::new(&good)).is_ok());
+        let colliding = archive(&[("Alpha.in", b"a\n"), ("alpha.in", b"b\n")]);
+        assert!(
+            validate_reader(Cursor::new(&colliding)).is_err(),
+            "case-variant entry names must be rejected (P3-038)"
         );
     }
 }

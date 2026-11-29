@@ -22,10 +22,7 @@ import { contestApi } from '../api/contest';
 import { resolverApi, type ResolverPublicRun } from '../api/resolver';
 import type { ContestResponse } from '../api/types';
 import ResolverStage from '../components/resolver/ResolverStage.vue';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import { useI18n } from '../i18n';
 
 const { t } = useI18n();
@@ -34,7 +31,7 @@ const route = useRoute();
 const run = ref<ResolverPublicRun | null>(null);
 const contest = ref<ContestResponse | null>(null);
 const errorMessage = ref('');
-let realtime: ContestRealtimeSubscription | undefined;
+const { connect: connectRealtime, stop: stopRealtime } = useContestRealtime();
 let generation = 0;
 // Never fall back to the internal contest id on a public screen; a neutral
 // placeholder is enough until the contest name arrives.
@@ -62,8 +59,7 @@ async function load(id: number, request = generation): Promise<ResolverPublicRun
 }
 async function activate() {
   const request = ++generation;
-  realtime?.stop();
-  realtime = undefined;
+  stopRealtime();
   run.value = null;
   contest.value = null;
   errorMessage.value = '';
@@ -80,7 +76,7 @@ async function activate() {
     contest.value = null;
   }
   if (request !== generation) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: activeRun.contestId,
     scope: 'PUBLIC',
     eventTypes: ['RESOLVER_STATE_CHANGED'],
@@ -106,6 +102,5 @@ watch(
 );
 onUnmounted(() => {
   generation += 1;
-  realtime?.stop();
 });
 </script>

@@ -516,7 +516,11 @@ impl ExportTaskRunner {
             tokio::select! {
                 _ = ticker.tick() => {
                     if let Err(error) = self.run_once().await {
-                        warn!(?error, "submission export runner iteration failed");
+                        warn!(
+                            ?error,
+                            detail = error.internal_detail().unwrap_or("-"),
+                            "submission export runner iteration failed"
+                        );
                     }
                 }
                 changed = shutdown.changed() => {

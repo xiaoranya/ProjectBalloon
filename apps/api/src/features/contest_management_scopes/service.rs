@@ -160,7 +160,7 @@ async fn record_audit(
         INSERT INTO audit_logs
             (actor_user_id, action, target_type, target_id, request_ip, result)
         VALUES
-            ($1, 'CONTEST_MANAGEMENT_SCOPE_UPDATED', 'USER', $2, $3, 'success')
+            ($1, 'CONTEST_MANAGEMENT_SCOPE_UPDATED', 'user', $2, $3, 'success')
         "#,
     )
     .bind(actor_user_id)

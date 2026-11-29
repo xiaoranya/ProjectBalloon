@@ -142,7 +142,7 @@ describe('ScreenOrchestrationControl', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('锁定 颁奖');
     const dropdown = wrapper.findComponent({ name: 'ElDropdown' });
-    (dropdown.vm as unknown as { $emit: (event: string, command: string) => void }).$emit(
+    (dropdown.vm as { $emit: (event: string, command: string) => void }).$emit(
       'command',
       'BALLOONS',
     );

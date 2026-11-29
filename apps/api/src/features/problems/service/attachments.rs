@@ -150,6 +150,7 @@ impl ProblemService {
                 FROM problem_attachments
                 WHERE problem_id = $1
                 ORDER BY created_at, id
+                LIMIT 200
                 "#,
             )
             .bind(problem_id)

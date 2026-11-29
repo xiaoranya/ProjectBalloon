@@ -199,7 +199,7 @@ impl PresentationService {
             .map_err(|error| AppError::internal("commit presentation config", error))?;
         // Committed first: the configuration is what the screen will load, the
         // event only tells it to reload (S1).
-        crate::features::realtime::outbox::publish_best_effort(
+        crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             contest,
             "PRESENTATION_UPDATED",

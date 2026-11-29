@@ -134,16 +134,13 @@ describe('layouts', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('contest service unavailable');
     const dropdown = wrapper.findComponent({ name: 'ElDropdown' });
-    (dropdown.vm as unknown as { $emit: (event: string, command: string) => void }).$emit(
+    (dropdown.vm as { $emit: (event: string, command: string) => void }).$emit(
       'command',
       'contests',
     );
     await flushPromises();
     expect(mocks.push).toHaveBeenCalledWith('/contests');
-    (dropdown.vm as unknown as { $emit: (event: string, command: string) => void }).$emit(
-      'command',
-      'logout',
-    );
+    (dropdown.vm as { $emit: (event: string, command: string) => void }).$emit('command', 'logout');
     await flushPromises();
     expect(mocks.logout).toHaveBeenCalled();
     expect(elementMocks.success).toHaveBeenCalled();
@@ -157,10 +154,7 @@ describe('layouts', () => {
     const wrapper = mount(ContestantLayout, { global: { stubs: layoutStubs } });
     await flushPromises();
     const dropdown = wrapper.findComponent({ name: 'ElDropdown' });
-    (dropdown.vm as unknown as { $emit: (event: string, command: string) => void }).$emit(
-      'command',
-      'logout',
-    );
+    (dropdown.vm as { $emit: (event: string, command: string) => void }).$emit('command', 'logout');
     await flushPromises();
     expect(mocks.logout).toHaveBeenCalled();
     expect(elementMocks.success).toHaveBeenCalled();

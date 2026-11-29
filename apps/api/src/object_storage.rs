@@ -194,9 +194,11 @@ impl ObjectStorageHandle {
         Ok(())
     }
 
-    pub async fn ensure_buckets(&self) -> Result<(), ObjectStorageError> {
-        // object_store intentionally exposes object operations, not bucket
-        // administration. Buckets are provisioned by RustFS/deployment tooling.
+    /// Verifies the configured buckets exist and are reachable. Buckets are
+    /// provisioned by deployment tooling (object_store exposes no bucket
+    /// administration), so this only asserts readiness — the old
+    /// `ensure_buckets` name promised a creation that never happened (P3-054).
+    pub async fn assert_buckets_ready(&self) -> Result<(), ObjectStorageError> {
         self.check().await
     }
 }
@@ -260,6 +262,11 @@ impl S3ObjectStorage {
     }
 
     fn path(key: &str) -> Result<Path, ObjectStorageError> {
+        // An empty key parses into a valid-but-meaningless path; deleting or
+        // fetching it must fail loudly instead (P3-055).
+        if key.is_empty() {
+            return Err(ObjectStorageError::Request("object key must not be empty".into()));
+        }
         Path::parse(key).map_err(|error| ObjectStorageError::Request(error.to_string()))
     }
 
@@ -679,12 +686,13 @@ mod tests {
     }
 
     #[test]
-    fn object_key_parsing_normalizes_leading_slashes_and_empty_keys() {
-        // object_store normalises these instead of rejecting them; the stripped
-        // result always stays inside the bucket namespace, so a leading slash
-        // or an empty key cannot escape it.
+    fn object_key_parsing_normalizes_leading_slashes_and_rejects_empty_keys() {
+        // object_store normalises leading slashes; the stripped result stays
+        // inside the bucket namespace. An empty key is rejected outright so a
+        // delete/get with a lost key fails loudly instead of silently
+        // addressing "nothing" (P3-055).
         assert_eq!(S3ObjectStorage::path("/absolute").expect("leading slash").as_ref(), "absolute");
-        assert_eq!(S3ObjectStorage::path("").expect("empty key").as_ref(), "");
+        assert!(S3ObjectStorage::path("").is_err(), "empty key must be rejected");
         assert_eq!(
             S3ObjectStorage::path("problems/7/testdata/v1.zip").expect("valid key").as_ref(),
             "problems/7/testdata/v1.zip"

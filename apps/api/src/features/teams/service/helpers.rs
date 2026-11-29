@@ -179,7 +179,8 @@ pub(super) async fn enqueue_realtime(
     scope: &'static str,
     team_id: Option<i64>,
     payload: Value,
-) -> Result<(), AppError> {
+) {
+    // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
     crate::features::realtime::outbox::enqueue_optional(
         outbox, contest_id, event_type, scope, team_id, payload,
     )

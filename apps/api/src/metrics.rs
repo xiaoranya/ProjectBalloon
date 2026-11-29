@@ -12,11 +12,13 @@ use axum::routing::get;
 #[derive(Debug, FromRow)]
 struct MetricsSnapshot {
     #[sqlx(skip)]
-    realtime_pending: i64,
+    realtime_pending: Option<i64>,
     #[sqlx(skip)]
-    realtime_failed: i64,
+    realtime_failed: Option<i64>,
     judge_pending: i64,
     judge_failed: i64,
+    #[sqlx(skip)]
+    judge_publish_failures: u64,
     cleanup_pending: i64,
     cleanup_failed: i64,
     storage_missing_references: i64,
@@ -92,9 +94,21 @@ async fn collect_snapshot(
 ) -> Result<MetricsSnapshot, sqlx::Error> {
     // The realtime outbox is Redis-native; its gauges come from the consumer
     // group and dead-letter counter, defaulting to zero when unavailable.
+    // The realtime outbox is Redis-native; its gauges come from the consumer
+    // group and dead-letter counter. A Redis outage leaves the gauges absent
+    // from the scrape instead of reading as an empty outbox (P3-053).
     let (realtime_pending, realtime_failed) = match outbox {
-        Some(outbox) => outbox.health().await.unwrap_or((0, 0)),
-        None => (0, 0),
+        Some(outbox) => match outbox.health().await {
+            Ok(health) => (Some(health.0), Some(health.1)),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "realtime outbox health probe failed; gauges reported as missing"
+                );
+                (None, None)
+            }
+        },
+        None => (None, None),
     };
     let mut snapshot: MetricsSnapshot = sqlx::query_as::<_, MetricsSnapshot>(
         r#"
@@ -120,21 +134,31 @@ async fn collect_snapshot(
     .await?;
     snapshot.realtime_pending = realtime_pending;
     snapshot.realtime_failed = realtime_failed;
+    snapshot.judge_publish_failures = crate::features::judge_dispatch::JUDGE_PUBLISH_FAILURES
+        .load(std::sync::atomic::Ordering::Relaxed);
     Ok(snapshot)
 }
 
 fn render(value: &MetricsSnapshot) -> String {
-    let gauges = [
-        (
+    // The realtime gauges are emitted only when the Redis answer is known: a
+    // probe failure reads as a missing series, not as an empty outbox
+    // (P3-053). Everything else stays a fixed table.
+    let mut gauges: Vec<(&'static str, &'static str, i64)> = Vec::new();
+    if let Some(pending) = value.realtime_pending {
+        gauges.push((
             "project_balloon_realtime_outbox_pending",
             "Realtime outbox rows awaiting confirmed delivery",
-            value.realtime_pending,
-        ),
-        (
+            pending,
+        ));
+    }
+    if let Some(failed) = value.realtime_failed {
+        gauges.push((
             "project_balloon_realtime_outbox_failed",
             "Realtime outbox rows waiting for retry",
-            value.realtime_failed,
-        ),
+            failed,
+        ));
+    }
+    gauges.extend([
         (
             "project_balloon_judge_outbox_pending",
             "Judge tasks awaiting confirmed publication",
@@ -144,6 +168,11 @@ fn render(value: &MetricsSnapshot) -> String {
             "project_balloon_judge_outbox_failed",
             "Judge tasks waiting for retry",
             value.judge_failed,
+        ),
+        (
+            "project_balloon_judge_publish_failures_total",
+            "Judge task publications rejected or failed since process start",
+            i64::try_from(value.judge_publish_failures).unwrap_or(i64::MAX),
         ),
         (
             "project_balloon_object_cleanup_pending",
@@ -196,7 +225,7 @@ fn render(value: &MetricsSnapshot) -> String {
             "Submissions still PENDING or JUDGING 10 minutes after submission",
             value.judging_stuck,
         ),
-    ];
+    ]);
     let mut output = String::with_capacity(gauges.len() * 180);
     for (name, help, metric) in gauges {
         output.push_str("# HELP ");
@@ -257,10 +286,11 @@ mod tests {
     #[test]
     fn prometheus_output_has_help_type_and_values() {
         let output = render(&MetricsSnapshot {
-            realtime_pending: 2,
-            realtime_failed: 0,
+            realtime_pending: Some(2),
+            realtime_failed: Some(2),
             judge_pending: 3,
             judge_failed: 1,
+            judge_publish_failures: 7,
             cleanup_pending: 4,
             cleanup_failed: 0,
             storage_missing_references: 2,
@@ -273,6 +303,7 @@ mod tests {
             practice_judging: 2,
             judging_stuck: 1,
         });
+        assert!(output.contains("project_balloon_judge_publish_failures_total 7\n"));
         assert!(output.contains("# TYPE project_balloon_judge_worker_capacity gauge"));
         assert!(output.contains("project_balloon_judge_worker_capacity 30\n"));
         assert!(output.contains("project_balloon_object_storage_missing_references 2\n"));

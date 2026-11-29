@@ -21,13 +21,14 @@ pub(super) enum OutputArchiveError {
     Io(#[from] std::io::Error),
 }
 
-/// zip 9 refuses to hand out bytes past an entry's declared uncompressed size.
-/// Contestant/testdata archives are untrusted, so a header that lies about its
-/// size is treated as an over-budget archive rather than a worker-side I/O
-/// failure.
-fn exceeds_declared_size(error: &std::io::Error) -> bool {
+/// zip 9 refuses to hand out bytes past an entry's declared uncompressed size
+/// with `ErrorKind::InvalidData`. Contestant/testdata archives are untrusted:
+/// while draining a bounded entry, ANY InvalidData failure is the archive's
+/// fault (lying headers, corrupt deflate), not the worker's I/O — so the
+/// classification keys on the error kind and no longer on message text,
+/// which is a format detail of the zip crate (P3-077).
+fn is_archive_data_fault(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::InvalidData
-        && error.to_string().contains("declared uncompressed size")
 }
 
 pub(super) async fn extract_cases(
@@ -89,7 +90,7 @@ pub(super) fn extract_output_cases_blocking(
         // headers claim.
         let mut limited = (&mut entry).take(remaining.saturating_add(1));
         if let Err(error) = limited.read_to_end(&mut content) {
-            if exceeds_declared_size(&error) {
+            if is_archive_data_fault(&error) {
                 return Err(OutputArchiveError::Invalid(
                     "entry exceeds its declared uncompressed size".to_owned(),
                 ));
@@ -101,7 +102,11 @@ pub(super) fn extract_output_cases_blocking(
             return Err(OutputArchiveError::BudgetBreached);
         }
         remaining -= extracted;
-        let entry_path = destination.join(name.file_name().expect("file name"));
+        // enclosed_name guarantees at least one component, so file_name
+        // cannot be empty — map instead of panic regardless (P3-069).
+        let entry_path = destination.join(name.file_name().ok_or_else(|| {
+            OutputArchiveError::Invalid("entry path has no file name".to_owned())
+        })?);
         std::fs::write(&entry_path, content).map_err(|error| {
             OutputArchiveError::Io(crate::sandbox::fs::with_path_context(
                 error,
@@ -174,7 +179,7 @@ pub(super) fn extract_cases_blocking(
         // problem-admin owned, not contestant input.
         let mut limited = (&mut entry).take(remaining.saturating_add(1));
         if let Err(error) = limited.read_to_end(&mut content) {
-            if exceeds_declared_size(&error) {
+            if is_archive_data_fault(&error) {
                 return Err(SandboxError::InvalidTestdata(
                     "test-data archive expands beyond the limit".to_owned(),
                 ));

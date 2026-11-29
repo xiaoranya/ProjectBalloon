@@ -63,7 +63,7 @@ impl ContestState {
             (Self::Draft, Self::FrozenConfig)
                 | (Self::FrozenConfig, Self::Running)
                 | (Self::Running, Self::Paused | Self::Ended)
-                | (Self::Paused, Self::Running)
+                | (Self::Paused, Self::Running | Self::Ended)
                 // Reopening an ended contest is a controlled super-administrator
                 // action (service layer enforces the role, the pre-resolver
                 // gate and the corrected end time); the domain only admits the

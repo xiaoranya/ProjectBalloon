@@ -126,6 +126,14 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Font families offered for live templates. The value is rendered straight
+/// into the live screen's `font-family` declaration, so it is whitelisted
+/// rather than trusted — a free-form string would let a template author
+/// restyle (or spoof) the venue screens (P3-089). Mirrors the options the
+/// LiveManageView form offers.
+const TEMPLATE_FONT_FAMILIES: [&str; 6] =
+    ["Inter", "system-ui", "Georgia", "Noto Serif SC", "Songti SC", "monospace"];
+
 fn validate_template_request(request: &PresentationTemplateRequest) -> Result<(), AppError> {
     if request.name.trim().is_empty() || request.name.len() > 120 || request.description.len() > 500
     {
@@ -143,11 +151,11 @@ fn validate_template_request(request: &PresentationTemplateRequest) -> Result<()
             return Err(AppError::validation(field, "must be a six-digit hexadecimal color"));
         }
     }
-    if request.font_family.trim().is_empty()
-        || request.font_family.len() > 120
-        || !matches!(request.density.as_str(), "COMPACT" | "COMFORTABLE" | "SPACIOUS")
-    {
-        return Err(AppError::validation("template", "font or density is invalid"));
+    if !TEMPLATE_FONT_FAMILIES.contains(&request.font_family.trim()) {
+        return Err(AppError::validation("fontFamily", "must be one of the offered fonts"));
+    }
+    if !matches!(request.density.as_str(), "COMPACT" | "COMFORTABLE" | "SPACIOUS") {
+        return Err(AppError::validation("template", "density is invalid"));
     }
     if request.show_logo && request.logo_object_key.as_deref().is_none_or(str::is_empty) {
         return Err(AppError::validation("logoObjectKey", "is required when showLogo is enabled"));
@@ -214,4 +222,39 @@ pub async fn update_template(
     let Json(request) = payload.map_err(|_| AppError::validation("request", "invalid template"))?;
     validate_template_request(&request)?;
     Ok(Json(state.presentation().update_template(template_id, &request, context.user()).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::Json;
+    use serde_json::json;
+
+    use super::{PresentationTemplateRequest, validate_template_request};
+
+    fn template(font_family: &str) -> PresentationTemplateRequest {
+        serde_json::from_value(json!({
+            "name": "Theme",
+            "backgroundColor": "#07111f",
+            "foregroundColor": "#ffffff",
+            "accentColor": "#22c55e",
+            "fontFamily": font_family,
+            "density": "COMFORTABLE"
+        }))
+        .expect("template payload must deserialize")
+    }
+
+    #[test]
+    fn template_fonts_are_whitelisted_not_freeform() {
+        for font in ["Inter", "system-ui", "Noto Serif SC", "monospace"] {
+            assert!(validate_template_request(&Json(template(font))).is_ok(), "{font} is offered");
+        }
+        // Injection-shaped or unknown values are refused outright.
+        for font in
+            ["x;});}body{background:url(https://evil)", "Comic Sans MS", "", "   ", "Inter', sans"]
+        {
+            let error = validate_template_request(&Json(template(font)))
+                .expect_err("non-whitelisted font must be rejected");
+            assert_eq!(error.code(), "VALIDATION_FAILED");
+        }
+    }
 }

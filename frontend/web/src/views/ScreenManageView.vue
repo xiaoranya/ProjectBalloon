@@ -97,6 +97,7 @@
                 v-model="targets[row.id]"
                 :disabled="Boolean(row.revokedAt)"
                 style="width: 180px"
+                @change="markTargetPending(row.id)"
                 ><ElOption
                   v-for="target in screenTargets"
                   :key="target"
@@ -127,25 +128,30 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { useRoute, useRouter } from 'vue-router';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
+import { useRouter } from 'vue-router';
 import { getErrorMessage } from '../api/client';
 import { presentationApi } from '../api/presentation';
 import { screenApi, type ScreenInstance, type ScreenViewTarget } from '../api/screen';
 import ScreenOrchestrationControl from '../components/ScreenOrchestrationControl.vue';
 import { useI18n } from '../i18n';
-import { numericQueryId } from '../utils/route-params';
+import { useContestScope } from '../composables/useContestScope';
 const { t } = useI18n();
-const route = useRoute();
+
 const router = useRouter();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const instances = ref<ScreenInstance[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const errorMessage = ref('');
 const targets = reactive<Record<number, ScreenViewTarget>>({});
+// Rows the operator changed but has not sent yet. The 10s refresh used to be
+// `??=`, so a screen switched elsewhere stayed frozen at its first value
+// forever; assigning unconditionally would instead clobber a pending pick
+// (P3-094).
+const pendingTargets = new Set<number>();
+function markTargetPending(instanceId: number) {
+  pendingTargets.add(instanceId);
+}
 let timer: number | undefined;
 let generation = 0;
 const screenTargets: ScreenViewTarget[] = [
@@ -202,8 +208,12 @@ async function loadInstances() {
     if (id !== contestId.value) return;
     instances.value = value;
     value.forEach((item) => {
-      targets[item.id] ??= item.currentView;
+      if (!pendingTargets.has(item.id)) targets[item.id] = item.currentView;
     });
+    // Drop the local mark for rows that disappeared so the set cannot grow
+    // without bound.
+    const live = new Set(value.map((item) => item.id));
+    for (const id of pendingTargets) if (!live.has(id)) pendingTargets.delete(id);
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   } finally {
@@ -241,6 +251,8 @@ async function send(instanceId: number) {
   if (!contestId.value) return;
   try {
     await screenApi.command(contestId.value, instanceId, targets[instanceId] ?? 'SCOREBOARD');
+    // The server now holds what we sent, so resume mirroring it.
+    pendingTargets.delete(instanceId);
     ElMessage.success(t('切换命令已发送'));
   } catch (error) {
     ElMessage.error(getErrorMessage(error));
@@ -263,11 +275,7 @@ function openClient() {
 }
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const requested = numericQueryId(route.query.contestId);
-    contestId.value = contests.value.some((item) => item.id === requested)
-      ? requested
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     await Promise.all([loadConfig(), loadInstances()]);
     timer = window.setInterval(() => {
       if (!document.hidden) void loadInstances();

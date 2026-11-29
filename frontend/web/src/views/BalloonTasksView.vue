@@ -69,9 +69,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { useSession } from '../auth/session';
 import {
   balloonApi,
@@ -81,12 +81,8 @@ import {
   type BalloonTaskStatus,
 } from '../api/balloons';
 import { getErrorMessage } from '../api/client';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 import { useI18n } from '../i18n';
 import BalloonStatsRow from '../components/balloon-tasks/BalloonStatsRow.vue';
 import BalloonToolbar from '../components/balloon-tasks/BalloonToolbar.vue';
@@ -95,11 +91,10 @@ import BalloonDetailDrawer from '../components/balloon-tasks/BalloonDetailDrawer
 import BalloonCancelDialog from '../components/balloon-tasks/BalloonCancelDialog.vue';
 
 const route = useRoute();
-const router = useRouter();
 const session = useSession();
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const selectedContestId = ref<number | null>(null);
+const { contests, contestId: selectedContestId, loadContests, selectContest } = useContestScope();
+const { connected: realtimeConnected, connect: connectRealtime } = useContestRealtime();
 const statusFilter = ref<BalloonTaskStatus | 'ALL'>('ALL');
 const problemFilter = ref('');
 const keyword = ref('');
@@ -114,8 +109,6 @@ const action = ref<'claim' | 'deliver' | 'cancel' | 'reopen' | 'note' | 'dispatc
 const errorMessage = ref('');
 const detailVisible = ref(false);
 const cancelVisible = ref(false);
-const realtimeConnected = ref(false);
-let realtime: ContestRealtimeSubscription | undefined;
 let generation = 0;
 
 const problemOptions = computed(() =>
@@ -177,19 +170,14 @@ async function loadData(showLoading = true): Promise<boolean> {
   }
 }
 
-function connectRealtime() {
-  realtime?.stop();
-  realtimeConnected.value = false;
+function connectRealtimeForContest() {
   if (!selectedContestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: selectedContestId.value,
     scope: 'STAFF',
     eventTypes: ['BALLOON_TASK_UPDATED'],
     onEvent: () => {
       void loadData(false);
-    },
-    onConnectionChange: (connected) => {
-      realtimeConnected.value = connected;
     },
     poll: async () => {
       await loadData(false);
@@ -197,12 +185,9 @@ function connectRealtime() {
   });
 }
 
-async function updateQuery() {
-  await router.replace({
-    query: {
-      contestId: selectedContestId.value ? String(selectedContestId.value) : undefined,
-      status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
-    },
+async function pushQuery() {
+  await selectContest(selectedContestId.value, {
+    status: statusFilter.value === 'ALL' ? undefined : statusFilter.value,
   });
 }
 async function changeContest() {
@@ -213,8 +198,8 @@ async function changeContest() {
   detailVisible.value = false;
   loaded.value = false;
   problemFilter.value = '';
-  await updateQuery();
-  connectRealtime();
+  await pushQuery();
+  connectRealtimeForContest();
   await loadData();
 }
 async function changeFilter() {
@@ -224,7 +209,7 @@ async function changeFilter() {
   detailVisible.value = false;
   loaded.value = false;
   problemFilter.value = '';
-  await updateQuery();
+  await pushQuery();
   await loadData();
 }
 function syncSelected(task: BalloonTask) {
@@ -340,11 +325,7 @@ async function dispatchTasks() {
 
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    const queryContest = Number(route.query.contestId);
-    selectedContestId.value = contests.value.some((contest) => contest.id === queryContest)
-      ? queryContest
-      : (contests.value[0]?.id ?? null);
+    await loadContests();
     const queryStatus = route.query.status;
     if (
       typeof queryStatus === 'string' &&
@@ -352,15 +333,13 @@ onMounted(async () => {
     )
       statusFilter.value = queryStatus as BalloonTaskStatus;
     if (selectedContestId.value) {
-      connectRealtime();
+      connectRealtimeForContest();
       await loadData();
     }
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   }
 });
-
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

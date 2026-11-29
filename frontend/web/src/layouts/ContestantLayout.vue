@@ -47,6 +47,7 @@
 </template>
 
 <script setup lang="ts">
+import { ArrowDown, User } from '@element-plus/icons-vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';

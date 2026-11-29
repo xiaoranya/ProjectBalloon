@@ -79,14 +79,15 @@ impl AnnouncementScheduleRunner {
                         .bind(id).execute(&mut *tx).await
                         .map_err(|error| AppError::internal("publish scheduled announcement", error))?;
                     automatic_audit_tx(&mut tx, *created_by, "ANNOUNCEMENT_PUBLISHED", *id).await?;
-                    public_event_tx(self.outbox.as_ref(), *contest_id, *id, "PUBLISHED").await?;
+                    // Best-effort refresh hint: failures are logged inside.
+                    public_event_tx(self.outbox.as_ref(), *contest_id, *id, "PUBLISHED").await;
                 } else {
                     sqlx::query("UPDATE announcements SET status='CANCELLED',pinned=false,cancelled_at=now(),cancelled_by=$2,updated_at=now(),version=version+1 WHERE id=$1 AND status='SCHEDULED'")
                         .bind(id).bind(created_by).execute(&mut *tx).await
                         .map_err(|error| AppError::internal("cancel expired scheduled announcement", error))?;
                     automatic_audit_tx(&mut tx, *created_by, "ANNOUNCEMENT_SCHEDULE_CANCELLED", *id)
                         .await?;
-                    schedule_event_tx(self.outbox.as_ref(), *contest_id, *id, "CANCELLED").await?;
+                    schedule_event_tx(self.outbox.as_ref(), *contest_id, *id, "CANCELLED").await;
                 }
                 Ok::<(), AppError>(())
             }

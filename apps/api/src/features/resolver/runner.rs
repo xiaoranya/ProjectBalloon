@@ -94,6 +94,8 @@ impl ResolverAutoRunner {
         sqlx::query("INSERT INTO resolver_events (run_id, event_type, payload, sequence, actor_user_id) VALUES ($1, 'AUTO_NEXT', $2, $3, nullif($4, 0))")
             .bind(run_id).bind(json!({"stepIndex": step}).to_string()).bind(sequence).bind(actor)
             .execute(&mut *tx).await?;
+        tx.commit().await?;
+        // Refresh hint only: enqueue after the commit (S1).
         crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             contest_id,
@@ -102,9 +104,7 @@ impl ResolverAutoRunner {
             None,
             json!({"resolverRunId": run_id, "action": "AUTO_NEXT", "stepIndex": step, "status": "RUNNING"}),
         )
-        .await
-        .map_err(|error| sqlx::Error::Protocol(format!("enqueue resolver auto event: {error:?}")))?;
-        tx.commit().await?;
+        .await;
         Ok(true)
     }
 }

@@ -1,12 +1,19 @@
 import { createApp } from 'vue';
 import { createRouter, createWebHistory } from 'vue-router';
-import * as ElementPlusIcons from '@element-plus/icons-vue';
 import App from './App.vue';
 import { routes } from './routes';
 import { resolveRouteGuard } from './router/guards';
 import { useSession } from './auth/session';
 import { setUnauthorizedHandler } from './api/client';
-import 'element-plus/theme-chalk/index.css';
+// Element Plus styles are injected per component by the resolver (importStyle
+// 'css' in vite.config.ts); only the reset/variables sheet and the components
+// we call imperatively — no template site exists for those, so the resolver
+// has nothing to hook — are imported here (P3-083).
+import 'element-plus/theme-chalk/base.css';
+import 'element-plus/theme-chalk/el-message.css';
+import 'element-plus/theme-chalk/el-message-box.css';
+import 'element-plus/theme-chalk/el-notification.css';
+import 'element-plus/theme-chalk/el-loading.css';
 import './styles/base.css';
 import './styles/shells.css';
 import './styles/display.css';
@@ -18,10 +25,6 @@ const router = createRouter({
 });
 
 const app = createApp(App);
-
-for (const [name, component] of Object.entries(ElementPlusIcons)) {
-  app.component(name, component);
-}
 
 const session = useSession();
 
