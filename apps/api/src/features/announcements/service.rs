@@ -65,14 +65,18 @@ impl AnnouncementService {
         .map_err(|error| AppError::internal("insert announcement", error))?;
         if scheduled {
             audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_SCHEDULED", id, ip).await?;
-            schedule_event_tx(self.outbox.as_ref(), contest_id, id, "SCHEDULED").await?;
         } else {
             audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_PUBLISHED", id, ip).await?;
-            public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await?;
         }
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit announcement create", error))?;
+        // Refresh hints only: enqueue after the commit (S1).
+        if scheduled {
+            schedule_event_tx(self.outbox.as_ref(), contest_id, id, "SCHEDULED").await;
+        } else {
+            public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await;
+        }
         load(&self.database, id).await
     }
 
@@ -117,10 +121,10 @@ impl AnnouncementService {
         .await
         .map_err(|error| AppError::internal("reschedule announcement", error))?;
         audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_SCHEDULE_UPDATED", id, ip).await?;
-        schedule_event_tx(self.outbox.as_ref(), contest_id, id, "SCHEDULED").await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit announcement reschedule", error))?;
+        schedule_event_tx(self.outbox.as_ref(), contest_id, id, "SCHEDULED").await;
         load(&self.database, id).await
     }
 
@@ -151,10 +155,10 @@ impl AnnouncementService {
         .await
         .map_err(|error| AppError::internal("cancel scheduled announcement", error))?;
         audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_SCHEDULE_CANCELLED", id, ip).await?;
-        schedule_event_tx(self.outbox.as_ref(), contest_id, id, "CANCELLED").await?;
         tx.commit().await.map_err(|error| {
             AppError::internal("commit scheduled announcement cancellation", error)
         })?;
+        schedule_event_tx(self.outbox.as_ref(), contest_id, id, "CANCELLED").await;
         load(&self.database, id).await
     }
 
@@ -213,10 +217,10 @@ impl AnnouncementService {
             .bind(id).bind(request.title).bind(request.body).bind(request.pinned)
             .execute(&mut *tx).await.map_err(|error| AppError::internal("update announcement", error))?;
         audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_UPDATED", id, ip).await?;
-        public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit announcement update", error))?;
+        public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await;
         load(&self.database, id).await
     }
 
@@ -245,8 +249,8 @@ impl AnnouncementService {
             .bind(id).bind(pinned).execute(&mut *tx).await
             .map_err(|error| AppError::internal("pin announcement", error))?;
         audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_PINNED", id, ip).await?;
-        public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await?;
         tx.commit().await.map_err(|error| AppError::internal("commit announcement pin", error))?;
+        public_event_tx(self.outbox.as_ref(), contest_id, id, "PUBLISHED").await;
         load(&self.database, id).await
     }
 
@@ -274,10 +278,11 @@ impl AnnouncementService {
             .bind(id).bind(actor.id).execute(&mut *tx).await
             .map_err(|error| AppError::internal("withdraw announcement", error))?;
         audit_tx(&mut tx, actor.id, "ANNOUNCEMENT_WITHDRAWN", id, ip).await?;
-        public_event_tx(self.outbox.as_ref(), contest_id, id, "WITHDRAWN").await?;
         tx.commit()
             .await
-            .map_err(|error| AppError::internal("commit announcement withdrawal", error))
+            .map_err(|error| AppError::internal("commit announcement withdrawal", error))?;
+        public_event_tx(self.outbox.as_ref(), contest_id, id, "WITHDRAWN").await;
+        Ok(())
     }
 
     pub(crate) async fn list(
@@ -480,7 +485,8 @@ pub(crate) async fn public_event_tx(
     contest_id: i64,
     id: i64,
     status: &str,
-) -> Result<(), AppError> {
+) {
+    // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
     crate::features::realtime::outbox::enqueue_optional(
         outbox,
         contest_id,
@@ -497,7 +503,8 @@ pub(super) async fn schedule_event_tx(
     contest_id: i64,
     id: i64,
     status: &str,
-) -> Result<(), AppError> {
+) {
+    // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
     crate::features::realtime::outbox::enqueue_optional(
         outbox,
         contest_id,

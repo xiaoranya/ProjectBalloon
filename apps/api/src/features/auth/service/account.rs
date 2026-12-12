@@ -41,7 +41,9 @@ impl AuthService {
                 self.record_auth_action("auth.register", "", &request_ip_text, "success").await?;
                 self.login(LoginRequest { username, password: request.password }, request_ip).await
             }
-            Err(sqlx::Error::Database(error)) if error.constraint().is_some() => {
+            Err(sqlx::Error::Database(error))
+                if error.constraint() == Some("users_username_key") =>
+            {
                 self.record_auth_action_failure("auth.register", &request_ip_text).await?;
                 Err(AppError::conflict("USERNAME_TAKEN", "Username is already registered"))
             }

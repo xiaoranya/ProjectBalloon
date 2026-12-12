@@ -141,12 +141,19 @@ impl SubmissionService {
                 return Ok(existing);
             }
         }
+        // OUTPUT_ONLY submissions carry a ZIP; the practice side already
+        // stores it under the zip media type (P3-009).
+        let source_content_type = if command.language.eq_ignore_ascii_case("output") {
+            "application/zip"
+        } else {
+            "text/plain; charset=utf-8"
+        };
         storage
             .backend()
             .put(
                 storage.source_bucket(),
                 &source_object_key,
-                Some("text/plain; charset=utf-8"),
+                Some(source_content_type),
                 command.source.clone(),
             )
             .await
@@ -480,7 +487,7 @@ impl SubmissionService {
         }
         // After the commit, as a hint only: a Redis blip must not turn an
         // accepted submission into a 500 (S1).
-        crate::features::realtime::outbox::publish_best_effort(
+        crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             contest_id,
             "SUBMISSION_STATUS_CHANGED",

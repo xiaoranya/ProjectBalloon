@@ -161,7 +161,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { Refresh } from '@element-plus/icons-vue';
@@ -175,10 +175,7 @@ import {
 import { contestApi } from '../api/contest';
 import { getErrorMessage } from '../api/client';
 import type { ContestProblem } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import { formatDateTime } from '../utils/format';
 import { useI18n } from '../i18n';
 
@@ -191,13 +188,12 @@ const publicClarifications = ref<PublicClarification[]>([]);
 const loading = ref(false);
 const submitting = ref(false);
 const errorMessage = ref('');
-const realtimeConnected = ref(false);
 const form = reactive<{ scope: ClarificationScope; problemId: number | null; question: string }>({
   scope: 'GENERAL',
   problemId: null,
   question: '',
 });
-let realtime: ContestRealtimeSubscription | undefined;
+const { connected: realtimeConnected, connect: connectRealtime } = useContestRealtime();
 
 const canSubmit = computed(
   () => form.question.trim().length > 0 && (form.scope === 'GENERAL' || form.problemId !== null),
@@ -277,24 +273,17 @@ async function loadAll() {
 watch(
   contestId,
   () => {
-    realtime?.stop();
-    realtime = undefined;
     void loadAll();
-    realtime = subscribeContestEvents({
+    connectRealtime({
       contestId: contestId.value,
       scope: 'TEAM',
       eventTypes: ['CLARIFICATION_UPDATED'],
       onEvent: () => void loadClarifications(),
-      onConnectionChange: (connected) => {
-        realtimeConnected.value = connected;
-      },
       poll: () => loadClarifications(),
     });
   },
   { immediate: true },
 );
-
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

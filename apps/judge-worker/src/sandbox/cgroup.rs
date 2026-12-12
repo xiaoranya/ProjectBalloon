@@ -33,6 +33,27 @@ pub(crate) const CPU_MAX: &str = "100000 100000";
 /// sweep can reclaim leftovers of SIGKILLed worker runs.
 pub(crate) const CGROUP_PREFIX: &str = "pb-judge-";
 
+/// Reads the PID-namespace identifier of a process (`/proc/<pid>/ns/pid`).
+/// `None` for anything that is gone or unreadable — both mean "not adoptable".
+async fn pid_namespace_of(pid: u32) -> Option<String> {
+    match tokio::fs::read_link(format!("/proc/{pid}/ns/pid")).await {
+        Ok(link) => Some(link.to_string_lossy().into_owned()),
+        Err(_) => None,
+    }
+}
+
+/// Every numeric pid currently present under host `/proc`.
+async fn scan_host_pids() -> Vec<u32> {
+    let mut pids = Vec::new();
+    let Ok(mut entries) = tokio::fs::read_dir("/proc").await else { return pids };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
 /// Parses the controllers enabled on a `cgroup.controllers` /
 /// `cgroup.subtree_control` file into a set.
 pub(crate) fn parse_controller_list(contents: &str) -> BTreeSet<String> {
@@ -252,6 +273,52 @@ impl CgroupGuard {
     /// unbounded.
     pub(crate) async fn attach(&self, pid: u32) -> Result<(), std::io::Error> {
         write_cgroup_file(&self.path.join("cgroup.procs"), &pid.to_string()).await
+    }
+
+    /// Moves `child_pid` — and every process sharing its PID namespace — into
+    /// this cgroup (P3-072).
+    ///
+    /// The plain attach only relocates bwrap itself: a child forked between
+    /// the spawn and the attach lands in the worker's own cgroup and escapes
+    /// the memory/pids budget (the PID namespace still bounds its lifetime,
+    /// but not its resources). The adoption pass re-checks a bounded number
+    /// of times so forks racing the first sweep are caught too.
+    pub(crate) async fn attach_whole_namespace(
+        &self,
+        child_pid: u32,
+    ) -> Result<(), std::io::Error> {
+        self.attach(child_pid).await?;
+        let Some(target_ns) = pid_namespace_of(child_pid).await else { return Ok(()) };
+        for _ in 0..3 {
+            let members = self.current_procs().await.unwrap_or_default();
+            let mut adopted = 0_u32;
+            for pid in scan_host_pids().await {
+                if members.contains(&pid) {
+                    continue;
+                }
+                if pid_namespace_of(pid).await.as_deref() != Some(target_ns.as_str()) {
+                    continue;
+                }
+                // A pid may vanish between the scan and the write; that is
+                // indistinguishable from a process that exited on its own.
+                if write_cgroup_file(&self.path.join("cgroup.procs"), &pid.to_string())
+                    .await
+                    .is_ok()
+                {
+                    adopted += 1;
+                }
+            }
+            if adopted == 0 {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Pids currently listed in this cgroup's `cgroup.procs`.
+    async fn current_procs(&self) -> std::io::Result<BTreeSet<u32>> {
+        let contents = tokio::fs::read_to_string(self.path.join("cgroup.procs")).await?;
+        Ok(contents.split_whitespace().filter_map(|pid| pid.parse::<u32>().ok()).collect())
     }
 
     /// Reads the `oom_kill` counter after the action finished.

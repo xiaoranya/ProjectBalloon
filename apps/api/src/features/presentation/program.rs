@@ -348,6 +348,8 @@ pub async fn update_program(
     };
     audit(&mut tx, context.user().id, "LIVE_PROGRAM_UPDATED", "CONTEST", contest, peer.ip())
         .await?;
+    tx.commit().await.map_err(|e| AppError::internal("commit live program update", e))?;
+    // Refresh hint only: enqueue after the commit (S1).
     crate::features::realtime::outbox::enqueue_optional(
         state.realtime_outbox(),
         contest,
@@ -356,8 +358,7 @@ pub async fn update_program(
         None,
         serde_json::json!({}),
     )
-    .await?;
-    tx.commit().await.map_err(|e| AppError::internal("commit live program update", e))?;
+    .await;
     Ok(Json(LiveProgramResponse {
         contest_id: contest,
         current_scene: scene.to_owned(),

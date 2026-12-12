@@ -220,13 +220,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Refresh } from '@element-plus/icons-vue';
 import { adminApi } from '../api/admin';
 import { getErrorMessage } from '../api/client';
-import { contestApi } from '../api/contest';
 import {
   normalizeRejectReason,
   printingApi,
@@ -235,19 +233,16 @@ import {
   type PrintRequestResponse,
   type PrintRequestStatus,
 } from '../api/printing';
-import type { ContestResponse, HealthResponse } from '../api/types';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import type { HealthResponse } from '../api/types';
+import { useAsyncGuard } from '../composables/useAsyncGuard';
+import { useContestRealtime } from '../composables/useContestRealtime';
+import { useContestScope } from '../composables/useContestScope';
 import { formatDateTime } from '../utils/format';
 import { useI18n } from '../i18n';
 
-const route = useRoute();
-const router = useRouter();
 const { t } = useI18n();
-const contests = ref<ContestResponse[]>([]);
-const selectedContestId = ref<number | null>(null);
+const { contests, contestId: selectedContestId, loadContests, selectContest } = useContestScope();
+const { connected: realtimeConnected, connect: connectRealtime } = useContestRealtime();
 const statusFilter = ref<PrintRequestStatus | 'ALL'>('ALL');
 const requests = ref<PrintRequestResponse[]>([]);
 const selected = ref<PrintRequestResponse | null>(null);
@@ -261,10 +256,8 @@ const rejectVisible = ref(false);
 const rejectReason = ref('');
 const rejectTargetId = ref<number | null>(null);
 const errorMessage = ref('');
-const realtimeConnected = ref(false);
 const queueLoaded = ref(false);
-let realtime: ContestRealtimeSubscription | undefined;
-let loadGeneration = 0;
+const guard = useAsyncGuard();
 
 const rejectError = computed(() => {
   const length = rejectReasonLength(rejectReason.value);
@@ -334,14 +327,14 @@ async function refreshRequests() {
 async function loadRequests(silent = true, surfaceError = false): Promise<boolean> {
   if (!selectedContestId.value) return false;
   const contestId = selectedContestId.value;
-  const generation = ++loadGeneration;
+  const isCurrent = guard.begin();
   if (!silent) loading.value = true;
   try {
     const loaded = await printingApi.listAll(
       contestId,
       statusFilter.value === 'ALL' ? undefined : statusFilter.value,
     );
-    if (generation !== loadGeneration || contestId !== selectedContestId.value) return false;
+    if (!isCurrent() || contestId !== selectedContestId.value) return false;
     requests.value = loaded;
     queueLoaded.value = true;
     if (selected.value) {
@@ -352,31 +345,22 @@ async function loadRequests(silent = true, surfaceError = false): Promise<boolea
     errorMessage.value = '';
     return true;
   } catch (error) {
-    if (
-      generation === loadGeneration &&
-      contestId === selectedContestId.value &&
-      (!silent || surfaceError)
-    ) {
+    if (isCurrent() && contestId === selectedContestId.value && (!silent || surfaceError)) {
       errorMessage.value = getErrorMessage(error);
     }
     return false;
   } finally {
-    if (generation === loadGeneration && !silent) loading.value = false;
+    if (isCurrent() && !silent) loading.value = false;
   }
 }
 
-function connectRealtime() {
-  realtime?.stop();
-  realtimeConnected.value = false;
+function connectRealtimeForContest() {
   if (!selectedContestId.value) return;
-  realtime = subscribeContestEvents({
+  connectRealtime({
     contestId: selectedContestId.value,
     scope: 'STAFF',
     eventTypes: ['PRINT_REQUEST_UPDATED'],
     onEvent: () => void loadRequests(),
-    onConnectionChange: (connected) => {
-      realtimeConnected.value = connected;
-    },
     poll: async () => {
       await loadRequests();
     },
@@ -384,16 +368,14 @@ function connectRealtime() {
 }
 
 async function changeContest() {
-  loadGeneration += 1;
+  guard.invalidate();
   requests.value = [];
   queueLoaded.value = false;
   selected.value = null;
   detailVisible.value = false;
   errorMessage.value = '';
-  await router.replace({
-    query: selectedContestId.value ? { contestId: String(selectedContestId.value) } : {},
-  });
-  connectRealtime();
+  await selectContest(selectedContestId.value);
+  connectRealtimeForContest();
   await loadRequests(false);
 }
 function openDetail(row: PrintRequestResponse) {
@@ -401,7 +383,7 @@ function openDetail(row: PrintRequestResponse) {
   detailVisible.value = true;
 }
 async function refreshAfterMutation(updated: PrintRequestResponse, message: string) {
-  loadGeneration += 1;
+  guard.invalidate();
   selected.value = updated;
   requests.value = [updated, ...requests.value.filter((item) => item.id !== updated.id)];
   const refreshed = await loadRequests(true, true);
@@ -478,15 +460,10 @@ async function downloadPdf(item: PrintRequestResponse) {
 onMounted(async () => {
   loading.value = true;
   try {
-    const page = await contestApi.listContests();
-    contests.value = page.content;
+    await loadContests();
     await loadHealth();
-    const queryContestId = Number(route.query.contestId);
-    selectedContestId.value = contests.value.some((contest) => contest.id === queryContestId)
-      ? queryContestId
-      : (contests.value[0]?.id ?? null);
     if (selectedContestId.value) {
-      connectRealtime();
+      connectRealtimeForContest();
       await loadRequests(false);
     }
   } catch (error) {
@@ -495,8 +472,6 @@ onMounted(async () => {
     loading.value = false;
   }
 });
-
-onUnmounted(() => realtime?.stop());
 </script>
 
 <style scoped>

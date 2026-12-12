@@ -4276,6 +4276,14 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Paginated version history: `hasMore` reports a history longer than the
+         *     page instead of silently truncating it (P3-039).
+         */
+        ProblemTestdataVersionsResponse: {
+            hasMore: boolean;
+            items: components["schemas"]["ProblemTestdataVersionResponse"][];
+        };
         ProfileRequest: {
             displayName: string;
         };
@@ -4437,6 +4445,13 @@ export interface components {
             contestIds: number[];
         };
         ReplyRequest: {
+            /**
+             * Format: int32
+             * @description Version the replying operator saw. `None` keeps the legacy
+             *     last-writer-wins behavior; when present, a stale version is rejected
+             *     with 409 instead of silently overwriting a concurrent reply (P3-031).
+             */
+            expectedVersion?: number | null;
             reply: string;
             visibility: string;
         };
@@ -14150,7 +14165,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProblemTestdataVersionResponse"][];
+                    "application/json": components["schemas"]["ProblemTestdataVersionsResponse"];
                 };
             };
             /** @description Authentication required */

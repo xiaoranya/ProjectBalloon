@@ -44,10 +44,10 @@ describe('contest API contract', () => {
 
     const source = new File(['int main() {}'], 'main.cpp', { type: 'text/plain' });
     await contestApi.submit(7, 2, 'cpp', source, '0e2b1cf9-8b7a-4a10-9d20-6b5c6f3f1a2b');
-    const [, withKey] = vi.mocked(fetch).mock.calls[1] as unknown as [
-      string,
-      RequestInit & { headers: Headers },
-    ];
+    const calls = vi.mocked(fetch).mock.calls as Array<
+      [string, RequestInit & { headers: Headers }]
+    >;
+    const [, withKey] = calls[1]!;
     expect(withKey.method).toBe('POST');
     expect((withKey.body as FormData).get('metadata')).toBe(
       JSON.stringify({ problemId: 2, language: 'cpp' }),
@@ -56,10 +56,7 @@ describe('contest API contract', () => {
 
     // Without a key the header stays absent.
     await contestApi.submit(7, 2, 'cpp', source);
-    const [, withoutKey] = vi.mocked(fetch).mock.calls[2] as unknown as [
-      string,
-      RequestInit & { headers: Headers },
-    ];
+    const [, withoutKey] = calls[2]!;
     expect(withoutKey.headers.get('Idempotency-Key')).toBeNull();
   });
 });

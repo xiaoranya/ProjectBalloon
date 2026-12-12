@@ -117,9 +117,8 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
 import { ApiError, getErrorMessage } from '../api/client';
+import { useContestScope } from '../composables/useContestScope';
 import { presentationApi, type LiveProgramState, type LiveScene } from '../api/presentation';
 import { useI18n } from '../i18n';
 import { copyText } from '../utils/browser';
@@ -138,8 +137,7 @@ const SCENES: LiveScene[] = [
   'TITLE_CARD',
 ];
 
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const program = ref<LiveProgramState | null>(null);
 const resolverRuns = ref<Awaited<ReturnType<typeof presentationApi.program>>['resolverRuns']>([]);
 const saving = ref(false);
@@ -293,8 +291,7 @@ watch(contestId, () => {
 
 onMounted(async () => {
   try {
-    contests.value = (await contestApi.listContests()).content;
-    contestId.value = contests.value[0]?.id ?? null;
+    await loadContests({ honorQuery: false });
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   }

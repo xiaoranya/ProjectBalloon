@@ -202,6 +202,10 @@ impl AwardService {
         .await
         .map_err(|error| AppError::internal("save award presentation state", error))?;
         audit(&mut tx, actor.id, "AWARD_PRESENTATION_UPDATED", contest, ip).await?;
+        tx.commit()
+            .await
+            .map_err(|error| AppError::internal("commit award presentation update", error))?;
+        // Refresh hint only: enqueue after the commit (S1).
         crate::features::realtime::outbox::enqueue_optional(
             self.outbox.as_ref(),
             contest,
@@ -210,13 +214,7 @@ impl AwardService {
             None,
             serde_json::json!({"categoryId":category_id,"status":request.status}),
         )
-        .await
-        .map_err(|error| {
-            AppError::internal_message("publish award presentation update", format!("{error:?}"))
-        })?;
-        tx.commit()
-            .await
-            .map_err(|error| AppError::internal("commit award presentation update", error))?;
+        .await;
         self.presentation(contest).await
     }
 

@@ -89,6 +89,21 @@ pub(super) async fn write_set(
     visibility: &str,
     user_id: i64,
 ) -> Result<i64, AppError> {
+    // Items must reference real problems regardless of visibility: the FK
+    // violation would otherwise surface as a 500 (P3-028).
+    if !request.items.is_empty() {
+        let problem_ids = request.items.iter().map(|item| item.problem_id).collect::<Vec<_>>();
+        let known = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM problems WHERE id = ANY($1) AND deleted_at IS NULL",
+        )
+        .bind(&problem_ids)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| AppError::internal("validate training items", e))?;
+        if known != i64::try_from(problem_ids.len()).unwrap_or(i64::MAX) {
+            return Err(AppError::validation("items", "must only reference existing problems"));
+        }
+    }
     if visibility == "PUBLIC" {
         let problem_ids = request.items.iter().map(|item| item.problem_id).collect::<Vec<_>>();
         let public_count = sqlx::query_scalar::<_, i64>(
@@ -107,10 +122,12 @@ pub(super) async fn write_set(
     }
     let id = if let Some(id) = set_id {
         sqlx::query_scalar::<_, i64>("UPDATE training_sets SET slug=$2,title=$3,description=$4,visibility=$5,updated_at=now() WHERE id=$1 RETURNING id")
-            .bind(id).bind(&request.slug).bind(request.title.trim()).bind(request.description.trim()).bind(visibility).fetch_optional(&mut **tx).await.map_err(|e| AppError::internal("update training set",e))?.ok_or_else(|| AppError::not_found("TRAINING_SET_NOT_FOUND","Training set not found"))?
+            .bind(id).bind(&request.slug).bind(request.title.trim()).bind(request.description.trim()).bind(visibility).fetch_optional(&mut **tx).await
+            .map_err(map_slug_conflict)?
+            .ok_or_else(|| AppError::not_found("TRAINING_SET_NOT_FOUND","Training set not found"))?
     } else {
         sqlx::query_scalar::<_, i64>("INSERT INTO training_sets(slug,title,description,visibility,created_by_user_id) VALUES($1,$2,$3,$4,$5) RETURNING id")
-            .bind(&request.slug).bind(request.title.trim()).bind(request.description.trim()).bind(visibility).bind(user_id).fetch_one(&mut **tx).await.map_err(|e| AppError::internal("create training set",e))?
+            .bind(&request.slug).bind(request.title.trim()).bind(request.description.trim()).bind(visibility).bind(user_id).fetch_one(&mut **tx).await.map_err(map_slug_conflict)?
     };
     sqlx::query("DELETE FROM training_set_items WHERE set_id=$1")
         .bind(id)
@@ -333,4 +350,15 @@ pub(super) fn validate_progress_request(request: &ProgressRequest) -> Result<(),
         ));
     }
     Ok(())
+}
+
+/// A slug collision is a client conflict, not a server failure (P3-028).
+fn map_slug_conflict(error: sqlx::Error) -> AppError {
+    if error.as_database_error().and_then(sqlx::error::DatabaseError::constraint)
+        == Some("training_sets_slug_key")
+    {
+        AppError::conflict("TRAINING_SET_SLUG_TAKEN", "Training set slug is already in use")
+    } else {
+        AppError::internal("write training set", error)
+    }
 }

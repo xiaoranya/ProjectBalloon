@@ -21,8 +21,8 @@ use tracing::warn;
 use crate::sandbox::archive::{OutputArchiveError, extract_cases, extract_output_cases};
 use crate::sandbox::compare::{file_matches_bytes, files_match};
 use crate::sandbox::fs::{
-    copy_regular_source_no_follow, create_private_dir, nonempty, read_regular_output_no_follow,
-    remove_dir_if_present, remove_file_if_present, set_executable_file_permissions,
+    JobDirGuard, copy_regular_source_no_follow, create_private_dir, nonempty,
+    read_regular_output_no_follow, remove_file_if_present, set_executable_file_permissions,
     set_private_file_permissions, truncate_log, with_path_context,
 };
 use crate::sandbox::language::LanguageConfig;
@@ -97,14 +97,17 @@ impl DockerSandbox {
     async fn probe_sandbox_user(&self) -> Result<(), SandboxError> {
         const PROBE_CONTAINER: &str = "pb-preflight-probe";
         let probe_dir = self.cache_dir.join("preflight");
-        remove_dir_if_present(&probe_dir).await?;
-        create_private_dir(&probe_dir).await?;
+        // The guard cleans the probe directory on every path, panics included
+        // (P3-082).
+        let guard = JobDirGuard::create(probe_dir)
+            .await
+            .map_err(|error| SandboxError::Api(format!("create preflight directory: {error}")))?;
         let _stale = self.remove_container_by_name(PROBE_CONTAINER).await;
         let container_id = self
             .create_judgement_container(
                 PROBE_CONTAINER,
                 &self.c_image,
-                &probe_dir,
+                guard.path(),
                 None,
                 64 * 1024 * 1024,
             )
@@ -124,7 +127,7 @@ impl DockerSandbox {
             )
             .await;
         let _removed = self.remove_container_by_name(PROBE_CONTAINER).await;
-        let _cleaned = remove_dir_if_present(&probe_dir).await;
+        let _cleaned = guard.cleanup().await;
         let run = run?;
         if run.exit_code != 0 {
             return Err(SandboxError::Api(format!(
@@ -144,22 +147,30 @@ impl DockerSandbox {
         interactor: Option<&[u8]>,
     ) -> Result<SandboxJudgement, SandboxError> {
         let job_dir = self.cache_dir.join("jobs").join(task.judgement_id.to_string());
-        remove_dir_if_present(&job_dir).await?;
-        create_private_dir(&job_dir).await?;
-        let result = self.judge_in_dir(task, source, archive, interactor, &job_dir).await;
-        let cleanup = remove_dir_if_present(&job_dir).await;
-        match (result, cleanup) {
-            (Ok(judgement), Ok(())) => Ok(judgement),
-            (Err(error), _) => Err(error),
-            // A finished judgement is never re-run over cleanup trouble: the
-            // leftover directory is reclaimed by the orphan sweeper.
-            (Ok(judgement), Err(error)) => {
-                warn!(
-                    judgement_id = %task.judgement_id,
-                    error = %error,
-                    "job directory cleanup failed after a completed judgement; keeping the result"
-                );
+        // The guard owns the directory for the whole judgement: ordinary paths
+        // clean through the async helpers, and a panic cannot leak the tree
+        // (P3-082).
+        let guard = JobDirGuard::create(job_dir)
+            .await
+            .map_err(|error| SandboxError::Api(format!("create job directory: {error}")))?;
+        let result = self.judge_in_dir(task, source, archive, interactor, guard.path()).await;
+        match result {
+            Ok(judgement) => {
+                if let Err(error) = guard.cleanup().await {
+                    // A finished judgement is never re-run over cleanup
+                    // trouble: the leftover directory is reclaimed by the
+                    // orphan sweeper.
+                    warn!(
+                        judgement_id = %task.judgement_id,
+                        error = %error,
+                        "job directory cleanup failed after a completed judgement; keeping the result"
+                    );
+                }
                 Ok(judgement)
+            }
+            Err(error) => {
+                let _ = guard.cleanup().await;
+                Err(error)
             }
         }
     }

@@ -363,7 +363,7 @@ async fn recover_stuck_submission(
     .await?;
     transaction.commit().await?;
     if let Some((contest_id, team_id)) = team_event {
-        crate::features::realtime::outbox::publish_best_effort(
+        crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
             "SUBMISSION_STATUS_CHANGED",

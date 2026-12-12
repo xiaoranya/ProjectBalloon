@@ -354,7 +354,7 @@ pub struct JudgeQueueStatusResponse {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubmissionListQuery {
     pub team_id: Option<i64>,
     pub problem_id: Option<i64>,
@@ -384,7 +384,10 @@ pub struct ValidatedSubmissionListQuery {
 }
 
 /// The lifecycle state of a submission as persisted in `submissions.status`:
-/// PENDING -> JUDGING -> COMPLETED. The judging outcome is a separate
+/// PENDING -> JUDGING -> COMPLETED. Result application may complete a
+/// submission straight from PENDING when the dispatch bookkeeping was lost
+/// (dead-letter recovery) — the result itself is authoritative, so the
+/// intermediate state is not rewritten first. The judging outcome is a separate
 /// `submissions.verdict` column holding a
 /// [`project_balloon_contracts::JudgeVerdict`] (null until COMPLETED), so
 /// status no longer doubles as the verdict. Every Rust-side branch on a

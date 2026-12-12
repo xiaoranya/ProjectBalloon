@@ -44,6 +44,11 @@ impl AskRequest {
 pub struct ReplyRequest {
     pub(super) reply: String,
     pub(super) visibility: String,
+    /// Version the replying operator saw. `None` keeps the legacy
+    /// last-writer-wins behavior; when present, a stale version is rejected
+    /// with 409 instead of silently overwriting a concurrent reply (P3-031).
+    #[serde(default)]
+    pub(super) expected_version: Option<i32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -56,6 +61,7 @@ pub struct ConvertRequest {
 pub(super) struct ValidatedReply {
     pub(super) reply: String,
     pub(super) visibility: &'static str,
+    pub(super) expected_version: Option<i32>,
 }
 
 impl ReplyRequest {
@@ -69,7 +75,11 @@ impl ReplyRequest {
             "PUBLIC" => "PUBLIC",
             _ => return Err(AppError::validation("visibility", "must be PRIVATE or PUBLIC")),
         };
-        Ok(ValidatedReply { reply: self.reply, visibility })
+        Ok(ValidatedReply {
+            reply: self.reply,
+            visibility,
+            expected_version: self.expected_version,
+        })
     }
 }
 

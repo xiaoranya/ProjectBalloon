@@ -129,11 +129,16 @@ impl ObjectStorageCleanupRunner {
     /// administrator-configured retention window. A failed object deletion is
     /// left untouched so the next run can retry it safely.
     pub async fn purge_expired_practice_sources_once(&self) -> Result<usize, sqlx::Error> {
-        let days = sqlx::query_scalar::<_, i32>(
+        // The settings singleton is provisioned by migration; a missing row
+        // must not stall the whole cleanup loop — fall back to the documented
+        // 365-day default instead of erroring every tick (P3-057).
+        let days = sqlx::query_scalar::<_, Option<i32>>(
             "SELECT source_retention_days FROM practice_platform_settings WHERE singleton=true",
         )
-        .fetch_one(&self.database)
-        .await?;
+        .fetch_optional(&self.database)
+        .await?
+        .flatten()
+        .unwrap_or(365);
         let candidates = sqlx::query_as::<_, (i64, String)>(
             "SELECT id, source_object_key FROM submissions WHERE submission_scope='PRACTICE' AND source_deleted_at IS NULL AND submitted_at < now() - make_interval(days => $1) AND status NOT IN ('PENDING','JUDGING') ORDER BY submitted_at,id LIMIT $2",
         )

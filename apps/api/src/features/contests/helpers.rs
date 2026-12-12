@@ -68,27 +68,8 @@ pub(super) async fn require_manage(
     contest_id: i64,
     actor: &AuthUser,
 ) -> Result<(), AppError> {
-    if actor.is_super_admin() {
-        return Ok(());
-    }
-    if !actor.has_permission(crate::features::auth::permissions::CONTEST_MANAGE) {
-        return Err(contest_not_found());
-    }
-    let assigned = sqlx::query_scalar::<_, bool>(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM contest_management_assignments
-            WHERE user_id = $1 AND contest_id = $2
-        )
-        "#,
-    )
-    .bind(actor.id)
-    .bind(contest_id)
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|error| AppError::internal("check contest manager scope", error))?;
-    if assigned { Ok(()) } else { Err(contest_not_found()) }
+    // The scope decision lives in the shared policy layer (S5).
+    super::policy::require_contest_manage(transaction, contest_id, actor, contest_not_found).await
 }
 
 pub(super) async fn lock_active_contest(
@@ -161,7 +142,8 @@ pub(super) async fn publish_contest_event(
     payload: serde_json::Value,
 ) {
     for scope in ["PUBLIC", "STAFF"] {
-        if let Err(error) = crate::features::realtime::outbox::enqueue_optional(
+        // `enqueue_optional` is best-effort: failures are logged inside.
+        crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
             event_type,
@@ -169,16 +151,7 @@ pub(super) async fn publish_contest_event(
             None,
             payload.clone(),
         )
-        .await
-        {
-            tracing::warn!(
-                ?error,
-                %contest_id,
-                event_type,
-                scope,
-                "failed to enqueue a contest lifecycle event"
-            );
-        }
+        .await;
     }
 }
 

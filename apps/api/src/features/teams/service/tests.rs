@@ -280,3 +280,52 @@ async fn delete_guard_blocks_assigned_teams_then_retires_the_account(pool: PgPoo
     .expect("load deleted team");
     assert_eq!(row, (true, false), "team is soft deleted and its login is disabled");
 }
+
+/// P3-027: the roster cap answers a clean 409 at the application layer, and
+/// the database trigger (migration 0006) backs it up.
+#[sqlx::test(migrations = "../../migrations")]
+#[ignore = "requires a PostgreSQL server named by DATABASE_URL"]
+async fn team_member_creation_is_capped(pool: PgPool) {
+    use crate::features::teams::service::TeamService;
+    let manager_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO users (username, password_hash, display_name, user_type) VALUES ('cap-manager', 'test-hash', 'Cap Manager', 'SUPER_ADMIN') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("insert manager");
+    let manager = AuthUser {
+        id: manager_id,
+        username: "cap-manager".into(),
+        display_name: "Cap Manager".into(),
+        user_type: UserType::SuperAdmin,
+        permissions: Vec::new(),
+        password_reset_required: false,
+    };
+    let team_id =
+        sqlx::query_scalar::<_, i64>("INSERT INTO teams (name) VALUES ('Cap Team') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("insert team");
+    let service = TeamService::new(pool.clone());
+    let request = || {
+        crate::features::teams::model::TeamMemberRequest {
+            name: "Member".into(),
+            email: None,
+            phone: None,
+            role_name: None,
+        }
+        .validate()
+        .expect("valid member request")
+    };
+    for _ in 0..20 {
+        service
+            .add_member(team_id, request(), &manager, std::net::Ipv4Addr::LOCALHOST.into())
+            .await
+            .expect("create member up to the cap");
+    }
+    let error = service
+        .add_member(team_id, request(), &manager, std::net::Ipv4Addr::LOCALHOST.into())
+        .await
+        .expect_err("the 21st member must be rejected");
+    assert_eq!(error.code(), "TEAM_MEMBER_CAP_REACHED");
+}

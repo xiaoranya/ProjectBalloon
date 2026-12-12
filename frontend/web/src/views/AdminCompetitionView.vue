@@ -140,10 +140,16 @@ async function rotate(value: unknown) {
 }
 async function revoke(value: unknown) {
   const binding = value as WorkstationBinding;
-  await ElMessageBox.confirm(t('撤销后该终端的现有会话会立即失效。'), t('确认撤销'), {
-    type: 'warning',
-  });
+  // Inside run() so a dismissed dialog is caught rather than escaping the click
+  // handler as an unhandled rejection; dismissing is not an error (P3-092).
   await run(async () => {
+    try {
+      await ElMessageBox.confirm(t('撤销后该终端的现有会话会立即失效。'), t('确认撤销'), {
+        type: 'warning',
+      });
+    } catch {
+      return;
+    }
     await competitionApi.revoke(contestId.value, binding.id);
     await loadBindings();
   });

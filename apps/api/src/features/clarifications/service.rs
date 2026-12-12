@@ -121,8 +121,8 @@ impl ClarificationService {
             .fetch_one(&mut *tx).await
             .map_err(|error| AppError::internal("insert clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_ASKED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED", false).await?;
         tx.commit().await.map_err(|error| AppError::internal("commit clarification ask", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "ASKED", false).await;
         load(&self.database, id).await
     }
 
@@ -223,6 +223,31 @@ impl ClarificationService {
         actor: &AuthUser,
     ) -> Result<ClarificationResponse, AppError> {
         let row = load(&self.database, id).await?;
+        // The asking team reads its own clarification — same visibility as
+        // `list_mine` (owner on the contest roster), so the single read does
+        // not 404 where the list returns the same row.
+        if actor.user_type == UserType::Team {
+            let own = sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM team_accounts account
+                    JOIN contest_teams roster ON roster.team_id = account.team_id
+                    WHERE account.user_id = $1 AND account.team_id = $2 AND roster.contest_id = $3
+                )
+                "#,
+            )
+            .bind(actor.id)
+            .bind(row.team_id)
+            .bind(row.contest_id)
+            .fetch_one(&self.database)
+            .await
+            .map_err(|error| AppError::internal("check clarification ownership", error))?;
+            if own {
+                return Ok(row);
+            }
+            return Err(clarification_not_found());
+        }
         require_staff_access_pool(&self.database, row.contest_id, actor).await?;
         Ok(row)
     }
@@ -247,10 +272,35 @@ impl ClarificationService {
                 "Closed clarification cannot be replied to",
             ));
         }
-        sqlx::query("UPDATE clarifications SET reply = $2, reply_visibility = $3, replied_by = $4, replied_at = now(), status = 'ANSWERED', updated_at = now(), version = version + 1 WHERE id = $1")
-            .bind(id).bind(command.reply).bind(command.visibility).bind(actor.id)
-            .execute(&mut *tx).await.map_err(|error| AppError::internal("reply to clarification", error))?;
+        // With an expected version, a concurrent reply fails the guarded
+        // UPDATE instead of silently winning (P3-031).
+        let changed = sqlx::query(
+            r#"
+            UPDATE clarifications
+            SET reply = $2, reply_visibility = $3, replied_by = $4, replied_at = now(),
+                status = 'ANSWERED', updated_at = now(), version = version + 1
+            WHERE id = $1 AND ($5::int IS NULL OR version = $5)
+            "#,
+        )
+        .bind(id)
+        .bind(command.reply)
+        .bind(command.visibility)
+        .bind(actor.id)
+        .bind(command.expected_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| AppError::internal("reply to clarification", error))?
+        .rows_affected();
+        if changed == 0 {
+            return Err(AppError::conflict(
+                "CLARIFICATION_VERSION_STALE",
+                "Clarification was modified concurrently; reload and retry",
+            ));
+        }
         audit(&mut tx, actor.id, "CLARIFICATION_REPLIED", id, request_ip).await?;
+        tx.commit()
+            .await
+            .map_err(|error| AppError::internal("commit clarification reply", error))?;
         realtime(
             self.outbox.as_ref(),
             contest_id,
@@ -259,10 +309,7 @@ impl ClarificationService {
             "REPLIED",
             command.visibility == "PUBLIC",
         )
-        .await?;
-        tx.commit()
-            .await
-            .map_err(|error| AppError::internal("commit clarification reply", error))?;
+        .await;
         load(&self.database, id).await
     }
 
@@ -289,10 +336,10 @@ impl ClarificationService {
             .bind(id).bind(actor.id).execute(&mut *tx).await
             .map_err(|error| AppError::internal("close clarification", error))?;
         audit(&mut tx, actor.id, "CLARIFICATION_CLOSED", id, request_ip).await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED", false).await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification close", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CLOSED", false).await;
         Ok(())
     }
 
@@ -373,11 +420,11 @@ impl ClarificationService {
             request_ip,
         )
         .await?;
-        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED", false).await?;
-        public_event_tx(self.outbox.as_ref(), contest_id, announcement_id, "PUBLISHED").await?;
         tx.commit()
             .await
             .map_err(|error| AppError::internal("commit clarification conversion", error))?;
+        realtime(self.outbox.as_ref(), contest_id, team_id, id, "CONVERTED", false).await;
+        public_event_tx(self.outbox.as_ref(), contest_id, announcement_id, "PUBLISHED").await;
         load_announcement(&self.database, announcement_id).await
     }
 }
@@ -468,14 +515,14 @@ async fn require_staff_access(
     if actor.has_permission(crate::features::auth::permissions::CLARIFICATION_MANAGE) {
         return Ok(());
     }
-    if !actor.has_permission(crate::features::auth::permissions::CONTEST_MANAGE) {
-        return Err(clarification_not_found());
-    }
-    let assigned = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM contest_management_assignments WHERE contest_id = $1 AND user_id = $2)",
-    ).bind(contest_id).bind(actor.id).fetch_one(&mut **tx).await
-        .map_err(|error| AppError::internal("check clarification staff scope", error))?;
-    if assigned { Ok(()) } else { Err(clarification_not_found()) }
+    // Contest managers keep their per-contest assignment scope (S5 policy layer).
+    crate::features::contests::policy::require_contest_manage(
+        tx,
+        contest_id,
+        actor,
+        clarification_not_found,
+    )
+    .await
 }
 
 async fn audit(
@@ -498,7 +545,7 @@ async fn realtime(
     id: i64,
     action: &str,
     broadcast_public: bool,
-) -> Result<(), AppError> {
+) {
     // A PUBLIC event carries only the clarification id — the content stays
     // behind the team-authenticated list endpoint — but it lets every rostered
     // team's stream trigger the refresh that requirement 14 promises.
@@ -507,6 +554,7 @@ async fn realtime(
         scopes.push(("PUBLIC", None));
     }
     for (scope, recipient) in scopes {
+        // Best-effort refresh hint: failures are logged inside `enqueue_optional`.
         crate::features::realtime::outbox::enqueue_optional(
             outbox,
             contest_id,
@@ -515,12 +563,8 @@ async fn realtime(
             recipient,
             json!({"clarificationId": id, "action": action}),
         )
-        .await
-        .map_err(|error| {
-            AppError::internal_message("enqueue clarification event", format!("{error:?}"))
-        })?;
+        .await;
     }
-    Ok(())
 }
 
 fn clarification_not_found() -> AppError {

@@ -111,20 +111,19 @@ pub async fn subscribe_staff(
         return Err(AppError::forbidden("FORBIDDEN", "Insufficient permissions"));
     }
     state.contests().get(contest_id, Some(context.user())).await?;
+    // Contest managers must be assigned to the contest even when it is
+    // readable above; other staff (judge workers and the like) pass on the
+    // visibility gate alone. The scope decision itself lives in the contests
+    // policy layer (S5) instead of an inline copy of the assignment lookup.
     if context.user().has_permission(crate::features::auth::permissions::CONTEST_MANAGE)
-        && !context.user().is_super_admin()
-    {
-        let assigned = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM contest_management_assignments WHERE contest_id=$1 AND user_id=$2)",
+        && !crate::features::contests::policy::has_contest_manage_scope_pool(
+            state.database(),
+            contest_id,
+            context.user(),
         )
-        .bind(contest_id)
-        .bind(context.user().id)
-        .fetch_one(state.database())
-        .await
-        .map_err(|error| AppError::internal("check staff contest scope", error))?;
-        if !assigned {
-            return Err(AppError::not_found("CONTEST_NOT_FOUND", "Contest not found"));
-        }
+        .await?
+    {
+        return Err(AppError::not_found("CONTEST_NOT_FOUND", "Contest not found"));
     }
     let permit = state.realtime().admit(peer.ip()).ok_or_else(|| admission_rejected(&state))?;
     let receiver = state.realtime().subscribe();

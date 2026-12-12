@@ -346,7 +346,7 @@ impl SubmissionService {
         })?;
         // The rejudge is durable; the screens can be told about it afterwards.
         for (scope, recipient) in [("TEAM", Some(context.team_id)), ("STAFF", None)] {
-            crate::features::realtime::outbox::publish_best_effort(
+            crate::features::realtime::outbox::enqueue_optional(
                 self.outbox.as_ref(),
                 contest_id,
                 "SUBMISSION_REJUDGED",

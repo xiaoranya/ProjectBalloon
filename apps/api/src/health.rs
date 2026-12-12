@@ -5,6 +5,7 @@ use tokio::time::timeout;
 use tracing::warn;
 use utoipa::ToSchema;
 
+use crate::features::auth::{OptionalAuthContext, model::AuthUser};
 use crate::{SERVICE_NAME, state::AppState};
 use axum::routing::get;
 
@@ -109,7 +110,10 @@ pub(crate) async fn liveness() -> Json<HealthResponse> {
     ),
     security(())
 )]
-pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
+pub(crate) async fn readiness(
+    State(state): State<AppState>,
+    actor: OptionalAuthContext,
+) -> (StatusCode, Json<HealthResponse>) {
     let probe = timeout(
         state.readiness_timeout(),
         sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64, i64, i64)>(
@@ -182,32 +186,41 @@ pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Jso
             if judge_stalled {
                 warn!(judge_pending, "no judge worker is online while judgements are queued");
             }
-            (
-                status_code,
-                Json(response(
-                    status,
-                    realtime_outbox,
-                    Some(DependencyHealth { status: redis_status }),
-                    object_storage,
-                    Some(ObjectCleanupHealth {
-                        pending: cleanup_pending,
-                        failed: cleanup_failed,
-                        missing_references,
-                    }),
-                    Some(JudgeDispatchHealth {
-                        pending: judge_pending,
-                        failed: judge_failed,
-                        workers: WorkerFleetHealth {
-                            online: online_workers,
-                            stale: stale_workers,
-                            capacity: worker_capacity,
-                            active_tasks: worker_active_tasks,
-                        },
-                        rabbitmq,
-                    }),
-                    cups,
-                )),
-            )
+            let mut body = response(
+                status,
+                realtime_outbox,
+                Some(DependencyHealth { status: redis_status }),
+                object_storage,
+                Some(ObjectCleanupHealth {
+                    pending: cleanup_pending,
+                    failed: cleanup_failed,
+                    missing_references,
+                }),
+                Some(JudgeDispatchHealth {
+                    pending: judge_pending,
+                    failed: judge_failed,
+                    workers: WorkerFleetHealth {
+                        online: online_workers,
+                        stale: stale_workers,
+                        capacity: worker_capacity,
+                        active_tasks: worker_active_tasks,
+                    },
+                    rabbitmq,
+                }),
+                cups,
+            );
+            // Operational detail (queue depths, worker fleet, cleanup backlog)
+            // is station intel: staff sessions get it, the anonymous probe
+            // surface stays a plain up/down answer (P3-052).
+            if !wants_operational_detail(actor.user()) {
+                body.realtime_outbox = None;
+                body.redis = None;
+                body.object_storage = None;
+                body.object_cleanup = None;
+                body.judge_dispatch = None;
+                body.cups = None;
+            }
+            (status_code, Json(body))
         }
         Ok(Err(error)) => {
             warn!(error = %error, "database readiness probe failed");
@@ -224,6 +237,12 @@ pub(crate) async fn readiness(State(state): State<AppState>) -> (StatusCode, Jso
             )
         }
     }
+}
+
+/// Operational detail is for staff sessions only; anonymous probe callers
+/// (load balancers, uptime checks) get the plain up/down answer.
+fn wants_operational_detail(actor: Option<&AuthUser>) -> bool {
+    actor.is_some_and(|user| user.user_type.is_staff())
 }
 
 /// Pings the shared Redis handle. `realtime_redis_enabled = false` only disables
@@ -399,6 +418,29 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["status"], "down");
         assert_eq!(body["service"], SERVICE_NAME);
+        assert!(body.get("realtimeOutbox").is_none());
+        assert!(body.get("judgeDispatch").is_none());
+        assert!(body.get("objectCleanup").is_none());
+    }
+
+    #[test]
+    fn operational_detail_is_staff_only() {
+        use crate::features::auth::model::{AuthUser, UserType};
+
+        let staff = AuthUser {
+            id: 1,
+            username: "op".to_owned(),
+            display_name: "Op".to_owned(),
+            user_type: UserType::Staff,
+            permissions: Vec::new(),
+            password_reset_required: false,
+        };
+        let team = AuthUser { user_type: UserType::Team, ..staff.clone() };
+        let super_admin = AuthUser { user_type: UserType::SuperAdmin, ..staff.clone() };
+        assert!(super::wants_operational_detail(Some(&staff)));
+        assert!(super::wants_operational_detail(Some(&super_admin)));
+        assert!(!super::wants_operational_detail(Some(&team)));
+        assert!(!super::wants_operational_detail(None));
     }
 
     fn test_router() -> axum::Router {

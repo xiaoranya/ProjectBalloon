@@ -172,6 +172,17 @@ export const adminContestApi = {
       `/api/teams?page=${page}&size=${size}&sort=name,asc`,
     );
   },
+  /** Every team, page by page: the assignment tab has no pager, so the single
+   *  500-row request silently dropped teams past the cap (P3-097). */
+  async listAllTeams() {
+    const firstPage = await this.listTeams(0);
+    const remainingPages = await Promise.all(
+      Array.from({ length: Math.max(0, firstPage.totalPages - 1) }, (_, index) =>
+        this.listTeams(index + 1),
+      ),
+    );
+    return [firstPage, ...remainingPages].flatMap((page) => page.content);
+  },
   listContestTeams(contestId: number) {
     return apiRequest<ContestTeamResponse[]>(`/api/contests/${contestId}/teams`);
   },

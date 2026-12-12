@@ -36,6 +36,7 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 async fn main() -> Result<()> {
     init_tracing();
     let config = load_config()?;
+    project_balloon_api::features::auth::password::warm_up();
     let database = connect_database(&config).await?;
     let redis = connect_redis(&config).await?;
     let object_storage = init_object_storage(&config).await?;
@@ -71,7 +72,11 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    info!(address = %config.bind_address, "API listening");
+    // The bound address, not the configured one: an ephemeral port is only
+    // known from the socket, and the log must say where the API answers.
+    let bound_address =
+        listener.local_addr().context("failed to read the bound API listening address")?;
+    info!(address = %bound_address, "API listening");
 
     // The signal watcher raises the shutdown flag *before* `serve` starts
     // draining. SSE handlers only end when they observe the flag, and they
@@ -83,7 +88,10 @@ async fn main() -> Result<()> {
     let (signal_seen_tx, signal_seen_rx) = watch::channel(false);
     let shutdown_for_signal = shutdown.clone();
     let signal_watcher = tokio::spawn(async move {
-        shutdown_signal().await;
+        if let Err(error) = shutdown_signal().await {
+            tracing::error!(%error, "signal handler installation failed; exiting");
+            std::process::exit(1);
+        }
         let _ = shutdown_for_signal.send(true);
         let _ = signal_seen_tx.send(true);
     });
@@ -115,6 +123,9 @@ async fn main() -> Result<()> {
 
 fn load_config() -> Result<AppConfig> {
     let config = AppConfig::from_env().context("invalid API configuration")?;
+    // Timing-equalized verification needs its dummy hashes ready before the
+    // first request (P3-002).
+    project_balloon_api::features::auth::password::warm_up();
     if config.uses_development_csrf_secret {
         tracing::warn!(
             "using development CSRF secret; set PROJECT_BALLOON_CSRF_SECRET before deployment"
@@ -193,7 +204,10 @@ async fn init_object_storage(config: &AppConfig) -> Result<Option<ObjectStorageH
         None
     };
     if let Some(storage) = &object_storage {
-        storage.ensure_buckets().await.context("failed to ensure object-storage buckets")?;
+        storage
+            .assert_buckets_ready()
+            .await
+            .context("object-storage buckets are missing or unreachable")?;
         info!("object-storage buckets are ready");
     }
     Ok(object_storage)
@@ -720,38 +734,35 @@ fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).json().init();
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::error!(%error, "failed to install Ctrl-C signal handler");
-        }
-    };
+async fn shutdown_signal() -> Result<(), std::io::Error> {
+    // Both handlers are installed before anything is awaited, and an
+    // installation failure is a startup error: a process that cannot install
+    // its signal handlers would only ever stop via SIGKILL — no graceful drain,
+    // no checkpoint — so exit instead of running ungracefully (P3-050).
+    let ctrl_c = tokio::signal::ctrl_c();
 
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
-        let terminate = async {
-            match signal(SignalKind::terminate()) {
-                Ok(mut stream) => {
-                    let _signal = stream.recv().await;
-                }
-                Err(error) => {
-                    tracing::error!(%error, "failed to install SIGTERM signal handler");
-                }
-            }
-        };
+        let mut terminate = signal(SignalKind::terminate())?;
+        // Either signal ends the wait on its own: orchestrators stop the API
+        // with SIGTERM and operators with Ctrl-C, never both. Awaiting one
+        // after the other left a lone SIGINT hanging and a lone SIGTERM
+        // killing the process outright.
         tokio::select! {
-            () = ctrl_c => {}
-            () = terminate => {}
+            result = ctrl_c => result?,
+            _ = terminate.recv() => {}
         }
     }
 
     #[cfg(not(unix))]
     {
-        ctrl_c.await;
+        ctrl_c.await?;
     }
+
     info!("API shutdown requested");
+    Ok(())
 }
 
 #[cfg(test)]

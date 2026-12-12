@@ -111,6 +111,7 @@ import { Key, Lock, User } from '@element-plus/icons-vue';
 import { getErrorMessage } from '../api/client';
 import { useSession } from '../auth/session';
 import { useI18n } from '../i18n';
+import { matchesAllowedPrefix } from '../utils/redirect';
 const route = useRoute();
 const router = useRouter();
 const session = useSession();
@@ -147,12 +148,11 @@ async function submit() {
       await router.replace('/change-password');
       return;
     }
-    const redirect =
-      typeof route.query.redirect === 'string'
-        ? route.query.redirect
-        : user.userType === 'INDIVIDUAL'
-          ? '/practice'
-          : '/contests';
+    const home = user.userType === 'INDIVIDUAL' ? '/practice' : '/contests';
+    // Only accept a redirect that stays inside this role's own surface; the old
+    // code trusted any string, including protocol-relative targets (P3-099).
+    const requested = typeof route.query.redirect === 'string' ? route.query.redirect : '';
+    const redirect = matchesAllowedPrefix(requested, [home]) ? requested : home;
     await router.replace(redirect);
   } catch (error) {
     errorMessage.value = getErrorMessage(error);

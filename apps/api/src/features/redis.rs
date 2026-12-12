@@ -112,17 +112,33 @@ impl RedisHandle {
         self.query(cmd).await
     }
 
+    /// Like [`Self::query_value`], but surfaces the raw [`redis::RedisError`]
+    /// so callers can match on the server's wire error code (e.g. `BUSYGROUP`)
+    /// instead of a rendered message.
+    pub(crate) async fn query_value_raw(&self, cmd: &mut Cmd) -> Result<Value, redis::RedisError> {
+        let mut connection = self.connection();
+        match timeout(self.operation_timeout, cmd.query_async(&mut connection)).await {
+            Ok(result) => result,
+            Err(_) => {
+                Err(redis::RedisError::from((redis::ErrorKind::Io, "redis command timed out")))
+            }
+        }
+    }
+
     /// Health probe: `PING` bounded by the operation timeout.
     pub(crate) async fn ping(&self) -> Result<(), AppError> {
         self.query::<String>(&mut redis::cmd("PING")).await.map(|_| ())
     }
 
-    /// Runs a command best-effort: failures and timeouts are logged and
-    /// swallowed. Used where Redis is a hint channel (outbox fan-out) and a
-    /// blip must never fail the surrounding business operation.
-    #[allow(dead_code)]
-    pub(crate) async fn fire_and_forget(&self, cmd: &mut Cmd, context: &'static str) {
-        if let Err(error) = self.query::<()>(cmd).await {
+    /// Runs a pipeline best-effort: failures and timeouts are logged and
+    /// swallowed. Used where Redis is a hint channel (realtime outbox
+    /// fan-out) and a blip must never fail the surrounding business operation.
+    pub(crate) async fn fire_and_forget_pipeline(
+        &self,
+        pipeline: redis::Pipeline,
+        context: &'static str,
+    ) {
+        if let Err(error) = self.query_pipeline::<()>(pipeline).await {
             warn!(?error, context, "Redis operation failed");
         }
     }

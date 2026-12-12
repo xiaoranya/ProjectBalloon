@@ -121,7 +121,15 @@ impl BatchRejudgeRunner {
         };
         let (status, new_judgement_id, error_message) = match outcome {
             Ok(response) => ("SUCCEEDED", Some(response.judgement_id), None),
-            Err(error) => ("FAILED", None, Some(format!("{error:?}"))),
+            Err(error) => {
+                // The raw detail (SQL, infrastructure strings) stays in the
+                // log; the persisted row and the admin payload only carry the
+                // error code (P3-011 — Debug formatting is redacted anyway).
+                if let Some(detail) = error.internal_detail() {
+                    tracing::error!(%detail, item_id = item.id, "bulk rejudge item failed");
+                }
+                ("FAILED", None, Some(error.code().to_owned()))
+            }
         };
         if let Err(error) = self.finish_item(&item, status, new_judgement_id, error_message).await {
             warn!(%error, item_id = item.id, "failed to persist batch rejudge item outcome");

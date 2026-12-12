@@ -61,20 +61,21 @@ function scanFile(webRoot: string, absolutePath: string): Violation[] {
   const lineOffset = descriptor.template.loc.start.line - 1;
   const file = absolutePath.slice(webRoot.length + 1);
   const violations: Violation[] = [];
-  const walk = (node: TemplateNode) => {
-    if (node.type === 2 && typeof node.content === 'string') {
-      const text = node.content.trim();
+  const walk = (node: unknown) => {
+    const typed = node as TemplateNode;
+    if (typed.type === 2 && typeof typed.content === 'string') {
+      const text = typed.content.trim();
       if (text && CJK.test(text)) {
         violations.push({
           file,
-          line: lineOffset + (node.loc?.start?.line ?? 1),
+          line: lineOffset + (typed.loc?.start?.line ?? 1),
           excerpt: text.slice(0, 40),
         });
       }
     }
-    for (const child of node.children ?? []) walk(child);
+    for (const child of typed.children ?? []) walk(child);
   };
-  walk(ast as unknown as TemplateNode);
+  walk(ast);
   return violations;
 }
 

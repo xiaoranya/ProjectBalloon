@@ -45,7 +45,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { getErrorMessage } from '../api/client';
 import {
@@ -59,6 +59,7 @@ import LiveMetricsPanel from '../components/live/LiveMetricsPanel.vue';
 import LiveScoreboardPanel from '../components/live/LiveScoreboardPanel.vue';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
+import { DEFAULT_DISPLAY_FONT } from '../utils/display-font';
 const { t } = useI18n();
 
 const props = withDefaults(
@@ -73,7 +74,29 @@ const metrics = ref<PresentationMetrics | null>(null);
 const errorMessage = ref('');
 const announcementIndex = ref(0);
 const now = ref(Date.now());
+const POLL_INTERVAL_MS = 10_000;
+const DEFAULT_ANNOUNCEMENT_INTERVAL_SECONDS = 10;
 let timer: number | undefined;
+let rotationTimer: number | undefined;
+// The announcement rotation used to be a side effect of the 10s data poll, so
+// config.announcementIntervalSeconds was decorative (P3-095). Drive it from its
+// own timer, restarted whenever the interval or the announcement count changes.
+const announcementIntervalMs = computed(() => {
+  const seconds = presentation.value?.config.announcementIntervalSeconds;
+  const safe = typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : null;
+  return Math.max(1, safe ?? DEFAULT_ANNOUNCEMENT_INTERVAL_SECONDS) * 1000;
+});
+function startAnnouncementRotation() {
+  if (rotationTimer !== undefined) window.clearInterval(rotationTimer);
+  rotationTimer = undefined;
+  if (!presentation.value?.announcements.length) return;
+  rotationTimer = window.setInterval(() => {
+    if (presentation.value?.announcements.length) announcementIndex.value += 1;
+  }, announcementIntervalMs.value);
+}
+watch([() => presentation.value?.announcements.length, announcementIntervalMs], () =>
+  startAnnouncementRotation(),
+);
 const announcement = computed(
   () =>
     presentation.value?.announcements[
@@ -111,7 +134,7 @@ const liveStyle = computed(() => ({
     '#22c55e',
   '--custom-background': presentation.value?.config.customBackgroundColor || '#07111f',
   '--custom-foreground': presentation.value?.config.customForegroundColor || '#fff',
-  '--custom-font': presentation.value?.config.customFontFamily || 'Inter',
+  '--custom-font': presentation.value?.config.customFontFamily || DEFAULT_DISPLAY_FONT,
   '--custom-density':
     presentation.value?.config.customDensity === 'COMPACT'
       ? '8px'
@@ -155,12 +178,12 @@ onMounted(() => {
   void load();
   timer = window.setInterval(() => {
     now.value = Date.now();
-    if (presentation.value?.announcements.length) announcementIndex.value += 1;
     void load();
-  }, 10_000);
+  }, POLL_INTERVAL_MS);
 });
 onBeforeUnmount(() => {
   if (timer) window.clearInterval(timer);
+  if (rotationTimer) window.clearInterval(rotationTimer);
 });
 </script>
 

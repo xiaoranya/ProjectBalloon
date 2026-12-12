@@ -130,10 +130,12 @@ impl ProblemService {
         &self,
         problem_id: i64,
         actor: &AuthUser,
-    ) -> Result<Vec<ProblemTestdataVersionResponse>, AppError> {
+    ) -> Result<ProblemTestdataVersionsResponse, AppError> {
         require_positive_id(problem_id)?;
         require_problem_manage_pool(&self.database, problem_id, actor).await?;
-        sqlx::query_as::<_, ProblemTestdataVersionResponse>(
+        // Fetch one beyond the cap so a silent truncation can be reported
+        // (P3-039).
+        let rows = sqlx::query_as::<_, ProblemTestdataVersionResponse>(
                 r#"
                 SELECT version.problem_id,version.version,version.case_count,version.bytes,
                        version.sha256,version.uploaded_by_user_id,
@@ -142,13 +144,16 @@ impl ProblemService {
                 JOIN problems problem ON problem.id=version.problem_id AND problem.deleted_at IS NULL
                 WHERE version.problem_id=$1
                 ORDER BY version.version DESC
-                LIMIT 1000
+                LIMIT 1001
                 "#,
             )
             .bind(problem_id)
             .fetch_all(&self.database)
             .await
-            .map_err(|error| AppError::internal("list test-data versions", error))
+            .map_err(|error| AppError::internal("list test-data versions", error))?;
+        let has_more = rows.len() > TESTDATA_VERSION_PAGE_SIZE;
+        let items = rows.into_iter().take(TESTDATA_VERSION_PAGE_SIZE).collect();
+        Ok(ProblemTestdataVersionsResponse { items, has_more })
     }
 
     pub async fn download_testdata_version(
@@ -458,3 +463,7 @@ async fn testdata_download_body(
     );
     Ok(Body::from_stream(verified))
 }
+
+/// Page cap of the testdata version list; the response carries `hasMore` so a
+/// longer history is visible instead of silently truncated (P3-039).
+pub(super) const TESTDATA_VERSION_PAGE_SIZE: usize = 1000;

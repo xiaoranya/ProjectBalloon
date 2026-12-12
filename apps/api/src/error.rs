@@ -6,7 +6,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
-use tracing::error;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -63,7 +62,6 @@ pub(crate) struct FieldError {
     message: Cow<'static, str>,
 }
 
-#[derive(Debug)]
 pub struct AppError {
     status: StatusCode,
     body: ApiErrorBody,
@@ -73,10 +71,38 @@ pub struct AppError {
     internal_context: Option<Box<InternalContext>>,
 }
 
+impl std::fmt::Debug for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `internal_detail` carries raw SQL and infrastructure strings. It is
+        // log-only, and Debug formatting has historically been persisted or
+        // echoed verbatim — so it is redacted here (P3-065). Background flows
+        // that need the detail in logs use [`AppError::internal_detail`].
+        f.debug_struct("AppError")
+            .field("status", &self.status)
+            .field("body", &self.body)
+            .field(
+                "internal_detail",
+                &self
+                    .internal_detail
+                    .as_ref()
+                    .map(|detail| format!("<redacted: {} bytes>", detail.len())),
+            )
+            .field("internal_context", &self.internal_context)
+            .finish()
+    }
+}
+
 impl AppError {
     #[must_use]
     pub fn code(&self) -> &str {
         self.body.code.as_ref()
+    }
+
+    /// The log-only internal detail (raw SQL, infrastructure strings). Never
+    /// persisted, never returned to a client.
+    #[must_use]
+    pub fn internal_detail(&self) -> Option<&str> {
+        self.internal_detail.as_deref()
     }
 
     /// Attaches business identifiers that are only useful for the structured
@@ -227,10 +253,22 @@ fn is_archived_read_only_database_error(error: &(impl std::error::Error + 'stati
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         if let Some(detail) = &self.internal_detail {
+            // Client mistakes that carry a detail (e.g. the archived read-only
+            // conflict) are expected outcomes: they warn instead of paging the
+            // operator, while genuine 5xx failures keep the error level
+            // (P3-066). Either way the detail never reaches the response body.
             // Option fields are only recorded when present, so the log line
             // carries exactly the identifiers attached upstream.
-            match &self.internal_context {
-                Some(context) => error!(
+            match (&self.internal_context, self.status.is_client_error()) {
+                (Some(context), true) => tracing::warn!(
+                    %detail,
+                    contest_id = context.contest_id,
+                    submission_id = context.submission_id,
+                    judgement_id = context.judgement_id.map(tracing::field::display),
+                    user_id = context.user_id.map(tracing::field::display),
+                    "request rejected"
+                ),
+                (Some(context), false) => tracing::error!(
                     %detail,
                     contest_id = context.contest_id,
                     submission_id = context.submission_id,
@@ -238,7 +276,8 @@ impl IntoResponse for AppError {
                     user_id = context.user_id.map(tracing::field::display),
                     "request failed"
                 ),
-                None => error!(%detail, "request failed"),
+                (None, true) => tracing::warn!(%detail, "request rejected"),
+                (None, false) => tracing::error!(%detail, "request failed"),
             }
         }
         (self.status, Json(self.body)).into_response()
@@ -268,5 +307,19 @@ mod tests {
         assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.code(), "INTERNAL_ERROR");
         assert_eq!(error.internal_detail.as_deref(), Some("build plan: snapshot has no SHA-256"));
+    }
+
+    #[test]
+    fn debug_formatting_redacts_the_internal_detail() {
+        let error = AppError::internal("query", sqlx::Error::RowNotFound);
+
+        let debug = format!("{error:?}");
+        assert!(
+            !debug.contains("no rows returned"),
+            "Debug must not leak the raw internal detail: {debug}"
+        );
+        assert!(debug.contains("<redacted:"), "Debug must mark the redaction: {debug}");
+        // The accessor keeps the detail available for log-only consumers.
+        assert!(error.internal_detail().is_some());
     }
 }

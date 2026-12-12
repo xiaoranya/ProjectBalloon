@@ -37,6 +37,7 @@ pub async fn list_favorites(
             ON s.problem_id=p.id AND s.lang_code=p.default_lang_code
         WHERE f.user_id=$1
         ORDER BY f.created_at DESC
+        LIMIT 500
         "#,
     )
     .bind(context.user().id)

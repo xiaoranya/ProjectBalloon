@@ -105,6 +105,17 @@ impl LanguageConfig {
         }
     }
 
+    /// Extra environment for the run exec. The Go runtime spawns one OS
+    /// thread per host core by default; on a many-core worker that races the
+    /// 64-pid sandbox cap before the program does any work, so it is pinned
+    /// to a single thread just like the compile (P3-079).
+    pub(super) fn run_env(self) -> Vec<String> {
+        match self {
+            Self::Go => vec!["GOMAXPROCS=1".to_owned()],
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn run_command(self, memory_limit_mb: i32) -> String {
         match self {
             Self::C | Self::Cpp | Self::Go | Self::Rust => "/work/program".to_owned(),

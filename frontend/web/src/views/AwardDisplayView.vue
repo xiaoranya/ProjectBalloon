@@ -23,10 +23,7 @@ import { useRoute } from 'vue-router';
 import { awardsApi, type AwardPresentation } from '../api/awards';
 import { getErrorMessage } from '../api/client';
 import AwardStage from '../components/awards/AwardStage.vue';
-import {
-  subscribeContestEvents,
-  type ContestRealtimeSubscription,
-} from '../realtime/contest-events';
+import { useContestRealtime } from '../composables/useContestRealtime';
 import { useI18n } from '../i18n';
 import { numericQueryId } from '../utils/route-params';
 const { t } = useI18n();
@@ -41,7 +38,7 @@ const now = ref(Date.now());
 // each tick recomputes elapsed time from performance.now() against the anchor.
 let serverTimeAnchor = Date.now();
 let performanceAnchor = 0;
-let realtime: ContestRealtimeSubscription | undefined;
+const { connect: connectRealtime } = useContestRealtime();
 let clockTimer: number | undefined;
 async function load() {
   if (!contestId) return;
@@ -72,7 +69,7 @@ onMounted(async () => {
     now.value = serverTimeAnchor + (performance.now() - performanceAnchor);
   }, 1000);
   if (contestId)
-    realtime = subscribeContestEvents({
+    connectRealtime({
       contestId,
       scope: 'PUBLIC',
       eventTypes: ['AWARDS_UPDATED'],
@@ -85,7 +82,6 @@ onMounted(async () => {
     });
 });
 onBeforeUnmount(() => {
-  realtime?.stop();
   if (clockTimer) window.clearInterval(clockTimer);
 });
 </script>

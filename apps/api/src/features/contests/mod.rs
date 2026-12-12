@@ -1,6 +1,7 @@
 pub(crate) mod handlers;
 mod helpers;
 mod model;
+pub(crate) mod policy;
 mod service;
 
 pub use handlers::{clone_contest, create, delete, extend, get, list, transition, update};

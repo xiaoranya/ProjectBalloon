@@ -71,6 +71,14 @@
         >{{ t('上传新版本') }}</ElButton
       >
     </ElSpace>
+    <ElAlert
+      v-if="testdataVersionsTruncated"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="mb-2"
+      :title="t('版本历史超过 1000 条，仅显示最近 1000 条')"
+    />
     <ElTable :data="testdataVersions" row-key="version">
       <ElTableColumn :label="t('版本')" width="130">
         <template #default="{ row }">
@@ -108,7 +116,11 @@ import { computed, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { adminProblemApi, type DownloadOptions } from '../../api/admin-problems';
 import { getErrorMessage } from '../../api/client';
-import type { ProblemResponse, ProblemTestdataVersionResponse } from '../../api/types';
+import type {
+  ProblemResponse,
+  ProblemTestdataVersionResponse,
+  ProblemTestdataVersionsResponse,
+} from '../../api/types';
 import { formatBytes } from '../../utils/format';
 import { useI18n } from '../../i18n';
 
@@ -123,6 +135,12 @@ const emit = defineEmits<{
 const { t } = useI18n();
 
 const testdataVersions = ref<ProblemTestdataVersionResponse[]>([]);
+const testdataVersionsTruncated = ref(false);
+
+function applyTestdataVersions(page: ProblemTestdataVersionsResponse) {
+  testdataVersions.value = page.items;
+  testdataVersionsTruncated.value = page.hasMore;
+}
 const testdataFile = ref<File | null>(null);
 const testdataInput = ref<HTMLInputElement>();
 const uploadingTestdata = ref(false);
@@ -177,7 +195,7 @@ async function uploadTestdata() {
   try {
     const refreshed = await adminProblemApi.uploadTestdata(id, testdataFile.value);
     emit('problem-refreshed', refreshed.problem);
-    testdataVersions.value = await adminProblemApi.listTestdataVersions(id);
+    applyTestdataVersions(await adminProblemApi.listTestdataVersions(id));
     testdataFile.value = null;
     if (testdataInput.value) testdataInput.value.value = '';
     ElMessage.success(t('测试数据 v{version} 已上传', { version: refreshed.result.version }));
@@ -259,7 +277,7 @@ async function activateTestdataVersion(version: number) {
       expectedCurrentVersion,
     );
     emit('problem-refreshed', refreshed.problem);
-    testdataVersions.value = await adminProblemApi.listTestdataVersions(id);
+    applyTestdataVersions(await adminProblemApi.listTestdataVersions(id));
     ElMessage.success(t('测试数据 v{version} 已激活', { version }));
   } catch (error) {
     ElMessage.error(getErrorMessage(error));

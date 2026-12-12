@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import PracticeView from './PracticeView.vue';
 
 const mocks = vi.hoisted(() => ({
-  problemBank: vi.fn(),
+  problemBankAll: vi.fn(),
   progress: vi.fn(),
   favorites: vi.fn(),
   submissions: vi.fn(),
@@ -76,13 +76,7 @@ const submissionPage = {
 
 describe('PracticeView', () => {
   beforeEach(() => {
-    mocks.problemBank.mockResolvedValue({
-      content: problems,
-      page: 0,
-      size: 100,
-      totalElements: 2,
-      totalPages: 1,
-    });
+    mocks.problemBankAll.mockResolvedValue(problems);
     mocks.progress.mockResolvedValue([
       {
         problemId: 1,
@@ -127,7 +121,7 @@ describe('PracticeView', () => {
     const wrapper = mount(PracticeView);
     await flushPromises();
 
-    expect(mocks.problemBank).toHaveBeenCalledWith(0, 100);
+    expect(mocks.problemBankAll).toHaveBeenCalledOnce();
     expect(wrapper.text()).toContain('待完成题');
     expect(wrapper.text()).toContain('已通过');
 

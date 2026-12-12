@@ -11,6 +11,8 @@ export type AskClarificationRequest =
 export interface ReplyClarificationRequest {
   reply: string;
   visibility: ClarificationReplyVisibility;
+  /** Version the operator saw; a stale version is rejected with 409 (P3-031). */
+  expectedVersion?: number;
 }
 
 export interface ConvertClarificationRequest {

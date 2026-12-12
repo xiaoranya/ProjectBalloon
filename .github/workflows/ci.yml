@@ -169,6 +169,11 @@ jobs:
           --test archived_contest_readonly --test bootstrap_postgres --test migration_freeze
           --test object_storage_docker --test practice_postgres --test schema_status_constraints
           -- --include-ignored
+      # The API binary must stop on a lone SIGINT and on a lone SIGTERM. A
+      # shutdown that needs both used to leave the brief API run below waiting
+      # until the job timeout; this fails within a minute and names the cause.
+      - name: API process shutdown test
+        run: cargo test -p project-balloon-api --all-features --locked --test process_shutdown -- --ignored --exact --test-threads=1
       # The RabbitMQ tests publish through the reviewed Judge topology, which
       # only the API declares on startup (see judge_dispatch/topology.rs);
       # mirror docker-integration.sh by running the API briefly first. The
@@ -317,6 +322,7 @@ jobs:
           --lib --bins
           --test archived_contest_readonly --test bootstrap_postgres --test migration_freeze
           --test object_storage_docker --test practice_postgres --test schema_status_constraints
+          --test process_shutdown
           --fail-under-lines 55
           -- --include-ignored
 
@@ -342,6 +348,15 @@ jobs:
       - run: npm run format:check
       - run: npm test -- --run
       - run: npm run openapi:diff -- --check
+      - name: Check the committed contract mirror is fresh
+        # src/api/types.generated.ts has no runtime importer — it is the typed
+        # mirror openapi-diff.mjs and editors read. The rust job already proves
+        # docs/api/openapi.runtime.json is fresh, so regenerating from it here
+        # pins the mirror to the committed contract instead of letting 15k
+        # lines drift silently (P3-085).
+        run: |
+          npm run openapi:gen
+          git diff --exit-code -- src/api/types.generated.ts docs/api/openapi.runtime.json
       - run: npm run build
 
   npm-audit:

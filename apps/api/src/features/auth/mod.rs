@@ -2,7 +2,7 @@ mod context;
 pub(crate) mod csrf;
 pub(crate) mod handlers;
 pub mod model;
-mod password;
+pub mod password;
 pub mod permissions;
 mod service;
 

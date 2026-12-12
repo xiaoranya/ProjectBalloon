@@ -1,3 +1,8 @@
+/// Interpolates trusted fragments (compile-time `const` column lists, table
+/// names) into a SQL string and marks the result audited. Every `$arg` must
+/// be a `const`/literal owned by this codebase — never bind a runtime value
+/// through this macro: runtime inputs travel as bind parameters. A new call
+/// site must name the interpolated fragments in a comment (P3-056).
 macro_rules! safe_sql {
     ($($arg:tt)*) => {
         sqlx::AssertSqlSafe(format!($($arg)*))
@@ -43,6 +48,9 @@ async fn request_tracing(
     let request_id = uuid::Uuid::new_v4();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    // Load balancers poll these every few seconds; the completion line drops
+    // to debug for them so one idle deployment does not drown the log (P3-062).
+    let readiness_probe = path == "/livez" || path == "/api/health";
     let span = tracing::info_span!(
         "http_request",
         request_id = %request_id,
@@ -50,13 +58,20 @@ async fn request_tracing(
         path = %path,
     );
     let start = std::time::Instant::now();
-    let response = next.run(request).instrument(span).await;
-    tracing::info!(
-        status = response.status().as_u16(),
-        latency_ms = start.elapsed().as_millis() as u64,
-        "request completed"
-    );
-    response
+    // The completion line is logged inside the instrumented future so it
+    // carries the span's request_id/method/path fields (P3-062).
+    async {
+        let response = next.run(request).await;
+        let fields = (response.status().as_u16(), start.elapsed().as_millis() as u64);
+        if readiness_probe {
+            tracing::debug!(status = fields.0, latency_ms = fields.1, "request completed");
+        } else {
+            tracing::info!(status = fields.0, latency_ms = fields.1, "request completed");
+        }
+        response
+    }
+    .instrument(span)
+    .await
 }
 
 async fn apply_forwarded_client_ip(
@@ -78,14 +93,29 @@ async fn apply_forwarded_client_ip(
 }
 
 fn is_daily_only_path(path: &str) -> bool {
+    // Prefixes match on segment boundaries: a naive `starts_with` would also
+    // swallow sibling routes such as `/api/practice-offseason` (P3-063).
+    const DAILY_PREFIXES: [&str; 5] = [
+        "/api/public/problem-bank",
+        "/api/practice",
+        "/api/training",
+        "/api/admin/practice",
+        "/api/admin/training",
+    ];
+    let has_prefix = |prefix: &str| {
+        path == prefix || (path.starts_with(prefix) && path.as_bytes()[prefix.len()] == b'/')
+    };
     path == "/api/auth/register"
-        || path.starts_with("/api/public/problem-bank")
-        || path.starts_with("/api/practice")
-        || path.starts_with("/api/training")
-        || path.starts_with("/api/admin/practice")
-        || path.starts_with("/api/admin/training")
+        || DAILY_PREFIXES.iter().any(|prefix| has_prefix(prefix))
         || (path.starts_with("/api/admin/problems/")
             && (path.ends_with("/publication") || path.contains("/editorials/")))
+}
+
+/// The Swagger UI and its JSON document are development conveniences; a
+/// competition deployment must not advertise its API surface to the venue
+/// network (P3-051).
+fn is_api_docs_path(path: &str) -> bool {
+    path == "/api/docs" || path == "/api/openapi.json"
 }
 
 async fn enforce_deployment_mode(
@@ -94,7 +124,10 @@ async fn enforce_deployment_mode(
     next: middleware::Next,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    if state.deployment_mode().is_competition() && is_daily_only_path(request.uri().path()) {
+    let path = request.uri().path();
+    if state.deployment_mode().is_competition()
+        && (is_daily_only_path(path) || is_api_docs_path(path))
+    {
         return crate::error::AppError::not_found(
             "DAILY_FEATURE_DISABLED",
             "This feature is disabled in competition mode",
@@ -142,7 +175,7 @@ pub fn router(state: AppState, trusted_proxy_cidrs: Vec<IpNet>) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use super::is_daily_only_path;
+    use super::{is_api_docs_path, is_daily_only_path};
 
     #[test]
     fn daily_only_paths_cover_the_daily_surface_and_nothing_else() {
@@ -168,10 +201,24 @@ mod tests {
             "/api/admin/problems",
             "/api/admin/problems/7",
             "/api/admin/contests/7/publication",
+            // Sibling routes sharing a prefix stay reachable (P3-063).
+            "/api/practice-offseason",
+            "/api/training-plans",
         ] {
             assert!(!is_daily_only_path(path), "{path} must stay available in competition mode");
         }
-        // Prefix matching is the shipped behavior; pin it so refactors keep it.
-        assert!(is_daily_only_path("/api/practice-offseason"));
+        for path in ["/api/training", "/api/admin/training/plans/7/sets"] {
+            assert!(is_daily_only_path(path), "{path} must remain daily-only");
+        }
+    }
+
+    #[test]
+    fn api_docs_are_exactly_the_swagger_surface() {
+        assert!(is_api_docs_path("/api/docs"));
+        assert!(is_api_docs_path("/api/openapi.json"));
+        // Near misses stay reachable: the docs are disabled verbatim only.
+        assert!(!is_api_docs_path("/api/doc"));
+        assert!(!is_api_docs_path("/api/openapi.jsonx"));
+        assert!(!is_api_docs_path("/api/docs/something"));
     }
 }

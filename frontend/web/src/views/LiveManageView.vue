@@ -45,7 +45,7 @@
                   :max="60" /></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('视觉模板')"
-                ><ElSelect v-model="form.template"
+                ><ElSelect v-model="templateSelection"
                   ><ElOption :label="t('默认')" value="DEFAULT" /><ElOption
                     :label="t('电影感')"
                     value="CINEMATIC" /><ElOption :label="t('极简')" value="MINIMAL" /><ElOption
@@ -54,7 +54,7 @@
                     v-for="item in templates"
                     :key="item.id"
                     :label="t('自定义：{name}', { name: item.name })"
-                    value="CUSTOM" /></ElSelect></ElFormItem></ElCol
+                    :value="`CUSTOM:${item.id}`" /></ElSelect></ElFormItem></ElCol
             ><ElCol v-if="form.template === 'CUSTOM'" :xs="24" :md="8"
               ><ElFormItem :label="t('自定义模板')"
                 ><ElSelect v-model="form.customTemplateId"
@@ -82,7 +82,12 @@
                 ><ElInput v-model="templateForm.name" maxlength="120" /></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('字体')"
-                ><ElInput v-model="templateForm.fontFamily" maxlength="120" /></ElFormItem></ElCol
+                ><ElSelect v-model="templateForm.fontFamily"
+                  ><ElOption
+                    v-for="font in templateFonts"
+                    :key="font"
+                    :label="font"
+                    :value="font" /></ElSelect></ElFormItem></ElCol
             ><ElCol :xs="24" :md="8"
               ><ElFormItem :label="t('背景色')"
                 ><ElColorPicker v-model="templateForm.backgroundColor" /></ElFormItem></ElCol
@@ -165,10 +170,9 @@
   </el-container>
 </template>
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { contestApi } from '../api/contest';
-import type { ContestResponse } from '../api/types';
+import { useContestScope } from '../composables/useContestScope';
 import { getErrorMessage } from '../api/client';
 import {
   presentationApi,
@@ -180,8 +184,7 @@ import { copyText } from '../utils/browser';
 import { useSession } from '../auth/session';
 const { t } = useI18n();
 const session = useSession();
-const contests = ref<ContestResponse[]>([]);
-const contestId = ref<number | null>(null);
+const { contests, contestId, loadContests } = useContestScope();
 const tokens = ref<BroadcastToken[]>([]);
 const templates = ref<PresentationTemplate[]>([]);
 const loading = ref(false);
@@ -202,6 +205,39 @@ const form = reactive({
   template: 'DEFAULT' as 'DEFAULT' | 'CINEMATIC' | 'MINIMAL' | 'SPLIT' | 'CUSTOM',
   customTemplateId: null as number | null,
 });
+// 与后端 validate_template_request 同一白名单：字体值会直接渲染进大屏的
+// font-family，绝不能放开自由文本（P3-089）。
+// Every custom template used to share value="CUSTOM", so picking one recorded
+// only "some custom template" and left customTemplateId untouched (P3-093).
+// The select therefore speaks a synthetic value that carries the template id.
+const BUILT_IN_TEMPLATES = ['DEFAULT', 'CINEMATIC', 'MINIMAL', 'SPLIT'] as const;
+const CUSTOM_TEMPLATE_PREFIX = 'CUSTOM:';
+const templateSelection = computed({
+  get: (): string => {
+    if (form.template === 'CUSTOM' && form.customTemplateId !== null) {
+      return `${CUSTOM_TEMPLATE_PREFIX}${form.customTemplateId}`;
+    }
+    return form.template;
+  },
+  set: (selection: string) => {
+    const builtIn = BUILT_IN_TEMPLATES.find((template) => template === selection);
+    if (builtIn) {
+      form.template = builtIn;
+      form.customTemplateId = null;
+      return;
+    }
+    form.template = 'CUSTOM';
+    form.customTemplateId = Number(selection.slice(CUSTOM_TEMPLATE_PREFIX.length)) || null;
+  },
+});
+const templateFonts = [
+  'Inter',
+  'system-ui',
+  'Georgia',
+  'Noto Serif SC',
+  'Songti SC',
+  'monospace',
+] as const;
 const templateForm = reactive({
   id: null as number | null,
   name: t('赛事主题'),
@@ -370,15 +406,14 @@ async function saveTemplate() {
 }
 onMounted(async () => {
   try {
-    [contests.value, templates.value] = await Promise.all([
-      (await contestApi.listContests()).content,
+    [, templates.value] = await Promise.all([
+      loadContests({ honorQuery: false }),
       presentationApi.templates(),
     ]);
     // Start from a template this operator may actually update; otherwise keep
     // the blank form so the first save creates their own.
     const editable = templates.value.find(canEditTemplate);
     if (editable) applyTemplate(editable);
-    contestId.value = contests.value[0]?.id ?? null;
   } catch (error) {
     errorMessage.value = getErrorMessage(error);
   }
