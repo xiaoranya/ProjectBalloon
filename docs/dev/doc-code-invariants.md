@@ -24,6 +24,7 @@ description: ADR 与设计文档里写明的行为不变量，以及固化它的
 | 文档声明 | 来源 | 实现 | 门禁测试 |
 | --- | --- | --- | --- |
 | 心跳 `capacity`/`active_tasks` 是 u16，不得被 i16 截断 | 判题契约 `WorkerHeartbeat` + 迁移 `0007` | `judge_dispatch/heartbeat_processor.rs`（写 integer 列） | `heartbeat_processor.rs::a_heartbeat_above_smallint_range_is_stored` |
+| 运维的 `systemctl stop`（SIGTERM）或 Ctrl-C（SIGINT）单独就能关停 API，不需要另一个信号 | `docs/ops/ops.md`（`systemctl stop`）+ 审计 P0-05（「SIGTERM 后进程永久挂起」） | `main.rs::shutdown_signal`（两个处理器先装好再 `select!`） | `tests/process_shutdown.rs::api_shuts_down_on_a_single_sigint_or_sigterm` |
 
 ## 维护约定
 

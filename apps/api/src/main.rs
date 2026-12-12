@@ -72,7 +72,11 @@ async fn main() -> Result<()> {
     )
     .await?;
 
-    info!(address = %config.bind_address, "API listening");
+    // The bound address, not the configured one: an ephemeral port is only
+    // known from the socket, and the log must say where the API answers.
+    let bound_address =
+        listener.local_addr().context("failed to read the bound API listening address")?;
+    info!(address = %bound_address, "API listening");
 
     // The signal watcher raises the shutdown flag *before* `serve` starts
     // draining. SSE handlers only end when they observe the flag, and they
@@ -731,17 +735,30 @@ fn init_tracing() {
 }
 
 async fn shutdown_signal() -> Result<(), std::io::Error> {
-    // A process that cannot install its signal handlers would only ever stop
-    // via SIGKILL: no graceful drain, no checkpoint. That is a startup failure,
-    // not a runtime condition — exit instead of running ungracefully (P3-050).
-    tokio::signal::ctrl_c().await?;
+    // Both handlers are installed before anything is awaited, and an
+    // installation failure is a startup error: a process that cannot install
+    // its signal handlers would only ever stop via SIGKILL — no graceful drain,
+    // no checkpoint — so exit instead of running ungracefully (P3-050).
+    let ctrl_c = tokio::signal::ctrl_c();
 
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
 
         let mut terminate = signal(SignalKind::terminate())?;
-        terminate.recv().await;
+        // Either signal ends the wait on its own: orchestrators stop the API
+        // with SIGTERM and operators with Ctrl-C, never both. Awaiting one
+        // after the other left a lone SIGINT hanging and a lone SIGTERM
+        // killing the process outright.
+        tokio::select! {
+            result = ctrl_c => result?,
+            _ = terminate.recv() => {}
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        ctrl_c.await?;
     }
 
     info!("API shutdown requested");
